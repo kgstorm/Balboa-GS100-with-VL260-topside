@@ -142,7 +142,7 @@ The module needs a stable name to connect to (required for TLS certificates).
 4. Fill in the form:
    - Choose a visible **home WiFi** network or enter its name manually, and
      enter its password. Select the open-network checkbox only if it has no password.
-   - Select **"In the cloud / I don't have it yet"**
+   - Select **"In the cloud / remote"**
    - Enter the **Broker, Port, Username, Password** from the setup script output
 5. Tap **Save & restart** and wait for confirmation. The module joins your WiFi
    and connects to your cloud server.
@@ -222,7 +222,8 @@ within ~5 minutes. (You can also reserve a static free IP in Oracle: instance �
 **Attached VNICs** → **Public IP** → **Reserved public IP**.)
 
 **Can I move to local Home Assistant later?** Yes — open the local setup page
-or use the fallback hotspot and choose **"On my home network"**. No reflash needed.
+or use the fallback hotspot and choose
+**"Home Assistant/Homey is running on the network selected above"**. No reflash needed.
 
 **Where are the files on the server?** Everything lives in `/opt/spa-cloud`:
 `docker-compose.yml`, Home Assistant config in `homeassistant/`, MQTT data in

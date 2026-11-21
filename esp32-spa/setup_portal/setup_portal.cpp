@@ -49,7 +49,7 @@ static const char SETUP_PAGE[] = R"rawliteral(<!DOCTYPE html>
 <p id="status"></p>
 <form id="f" method="POST" action="/save">
   <fieldset id="wifi-settings">
-    <legend>Home WiFi</legend>
+    <legend>Wifi</legend>
     <label class="radio"><input type="checkbox" id="keep-wifi" name="keep_wifi" value="yes"> Keep the current WiFi settings</label>
     <label for="ssid">WiFi network name</label>
     <input type="text" id="ssid" name="ssid" list="ssids" maxlength="32" required>
@@ -63,16 +63,16 @@ static const char SETUP_PAGE[] = R"rawliteral(<!DOCTYPE html>
   </fieldset>
 
   <fieldset>
-    <legend>Where is your Home Assistant?</legend>
+    <legend>Where is your Home Assistant/Homey server?</legend>
     <label class="radio">
       <input type="radio" name="mode" value="local" checked>
-      <span><strong>On my home network</strong><br>
+      <span><strong>Home Assistant/Homey is running on the network selected above</strong><br>
       <small>Home Assistant already runs in your home (Home Assistant Green, Raspberry&nbsp;Pi, a server&hellip;). Nothing else needed &mdash; it will find this module automatically.</small></span>
     </label>
     <label class="radio">
       <input type="radio" name="mode" value="cloud">
-      <span><strong>In the cloud / I don&rsquo;t have it yet</strong><br>
-      <small>Home Assistant runs on a cloud server. Enter the MQTT details printed at the end of the cloud setup script.</small></span>
+      <span><strong>In the cloud / remote</strong><br>
+      <small>Home Assistant/Homey runs on either a cloud server or another remote accessible server. MQTT setup is required</small></span>
     </label>
   </fieldset>
 
