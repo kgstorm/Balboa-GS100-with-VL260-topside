@@ -1,14 +1,14 @@
 {
   "name": "kgstorm.esp32-spa",
-  "version": "3.4",
+  "version": "3.5",
   "builds": [
     {
       "chipFamily": "ESP32",
       "ota": {
-        "md5": "67c252a4384c8fe058896f8ce3d798f4",
-        "path": "esp32-spa-3.4.bin",
+        "md5": "a109427f54ee77aa931bd88bcbc48705",
+        "path": "esp32-spa-3.5.bin",
         "summary": "See release notes for details.",
-        "release_url": "https://github.com/kgstorm/Balboa-GS100-with-VL260-topside/releases/tag/v3.4"
+        "release_url": "https://github.com/kgstorm/Balboa-GS100-with-VL260-topside/releases/tag/v3.5"
       }
     }
   ]
