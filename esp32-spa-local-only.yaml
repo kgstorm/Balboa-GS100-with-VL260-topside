@@ -24,6 +24,8 @@ esphome:
             switch.is_on: spa_filter_cycle_control
           then:
             - script.execute: filter_cycle_read
+            - script.wait: filter_cycle_read
+      - lambda: 'id(spa_startup_complete) = true;'
 
 esp32:
   board: esp32dev
@@ -65,6 +67,11 @@ update:
     update_interval: 6h
 
 globals:
+  - id: spa_startup_complete
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
   - id: display_is_fahrenheit
     type: bool
     restore_value: true
@@ -84,6 +91,12 @@ external_components:
   - source: esp32-spa
 
 text_sensor:
+  - platform: template
+    name: "Spa Temperature Adjustment"
+    id: spa_temperature_adjustment
+    update_interval: 1s
+    lambda: 'return std::string(id(display_handler).temperature_status());'
+
   - platform: inputs
     parent_id: display_handler
     type: error_code
@@ -165,6 +178,19 @@ binary_sensor:
 
 number:
   - platform: template
+    name: "Spa Target Temperature"
+    id: spa_target_temperature
+    icon: "mdi:thermometer"
+    min_value: 15
+    max_value: 105
+    step: 1
+    optimistic: false
+    set_action:
+      - script.execute:
+          id: set_spa_target_temp
+          target_temp: !lambda 'return x;'
+
+  - platform: template
     name: "Spa High Temperature"
     id: spa_high_target_temp
     icon: "mdi:thermometer-high"
@@ -198,6 +224,12 @@ select:
     restore_value: true
     optimistic: true
     on_value:
+      - lambda: |-
+          if (id(display_handler).temperature_controller.active() &&
+              id(display_is_fahrenheit) != (x == "°F")) {
+            id(display_handler).temperature_controller.fail("Display unit changed during adjustment");
+            ESP_LOGW("spa", "Temperature adjustment stopped: display unit changed");
+          }
       - globals.set:
           id: display_is_fahrenheit
           value: !lambda 'return x == "°F";'
@@ -215,7 +247,9 @@ select:
     set_action:
       - if:
           condition:
-            switch.is_on: spa_heating_mode_control
+            and:
+              - switch.is_on: spa_heating_mode_control
+              - lambda: 'return !id(display_handler).temperature_control_busy();'
           then:
             - lambda: |-
                 id(spa_mode_target) = x;
@@ -223,6 +257,8 @@ select:
             - script.execute: spa_mode_worker
           else:
             - lambda: |-
+                if (id(display_handler).temperature_control_busy())
+                  ESP_LOGW("spa", "Heating mode request rejected during temperature adjustment");
                 const auto mode = id(spa_mode_state).state;
                 if (mode == "Standard" || mode == "Economy" || mode == "Sleep") {
                   id(spa_heating_mode).publish_state(mode);
@@ -246,7 +282,9 @@ select:
     set_action:
       - if:
           condition:
-            switch.is_on: spa_filter_cycle_control
+            and:
+              - switch.is_on: spa_filter_cycle_control
+              - lambda: 'return !id(display_handler).temperature_control_busy();'
           then:
             - lambda: |-
                 id(filter_cycle_target) = x;
@@ -254,6 +292,8 @@ select:
             - script.execute: filter_cycle_worker
           else:
             - lambda: |-
+                if (id(display_handler).temperature_control_busy())
+                  ESP_LOGW("spa", "Filter cycle request rejected during temperature adjustment");
                 const auto filter = id(spa_filter_cycle_state).state;
                 if (filter == "F1" || filter == "F2" || filter == "F3" ||
                     filter == "F4" || filter == "F5" || filter == "F6" ||
@@ -455,23 +495,28 @@ script:
     parameters:
       target_temp: float
     then:
-      - repeat:
-          count: 30
-          then:
-            - if:
-                condition:
-                  lambda: |-
-                    return abs(id(spa_set_temp).state - target_temp) > 0.5f;
-                then:
-                  - if:
-                      condition:
-                        lambda: |-
-                          return id(spa_set_temp).state < target_temp;
-                      then:
-                        - button.press: btn_warm
-                      else:
-                        - button.press: btn_cool
-                  - delay: 800ms
+      - lambda: |-
+          if (!id(spa_startup_complete)) {
+            id(display_handler).temperature_controller.fail("Spa initialization is in progress");
+            ESP_LOGW("spa", "Temperature request rejected: spa initialization in progress");
+            return;
+          }
+          if (id(spa_mode_boot_read).is_running() || id(spa_mode_worker).is_running() ||
+              id(spa_mode_step).is_running() || id(filter_cycle_read).is_running() ||
+              id(filter_cycle_worker).is_running() || id(filter_cycle_step).is_running()) {
+            id(display_handler).temperature_controller.fail("Another spa operation is in progress");
+            ESP_LOGW("spa", "Temperature request rejected: another spa operation is in progress");
+            return;
+          }
+          if (!std::isfinite(target_temp) || target_temp < 15.0f || target_temp > 105.0f) {
+            id(display_handler).temperature_controller.fail("Invalid target temperature");
+            ESP_LOGW("spa", "Temperature request rejected: invalid target");
+            return;
+          }
+          const int target = static_cast<int>(lroundf(target_temp));
+          if (id(display_handler).request_temperature(target)) {
+            id(spa_target_temperature).publish_state(target);
+          }
 
 # ===== BUTTONS (GPIO outputs) =====
 output:
@@ -498,38 +543,62 @@ button:
     name: "Spa Warm"
     icon: "mdi:thermometer-plus"
     on_press:
-      - logger.log: "Button pressed: WARM"
-      - output.turn_on: spa_warm_out
-      - delay: 100ms
-      - output.turn_off: spa_warm_out
+      - if:
+          condition:
+            lambda: 'return !id(display_handler).temperature_control_busy();'
+          then:
+            - logger.log: "Button pressed: WARM"
+            - output.turn_on: spa_warm_out
+            - delay: 100ms
+            - output.turn_off: spa_warm_out
+          else:
+            - logger.log: "WARM rejected during temperature adjustment"
 
   - platform: template
     id: btn_cool
     name: "Spa Cool"
     icon: "mdi:thermometer-minus"
     on_press:
-      - logger.log: "Button pressed: COOL"
-      - output.turn_on: spa_cool_out
-      - delay: 100ms
-      - output.turn_off: spa_cool_out
+      - if:
+          condition:
+            lambda: 'return !id(display_handler).temperature_control_busy();'
+          then:
+            - logger.log: "Button pressed: COOL"
+            - output.turn_on: spa_cool_out
+            - delay: 100ms
+            - output.turn_off: spa_cool_out
+          else:
+            - logger.log: "COOL rejected during temperature adjustment"
 
   - platform: template
     name: "Spa Lights"
     icon: "mdi:lightbulb"
     on_press:
-      - logger.log: "Button pressed: LIGHTS"
-      - output.turn_on: spa_lights_out
-      - delay: 100ms
-      - output.turn_off: spa_lights_out
+      - if:
+          condition:
+            lambda: 'return !id(display_handler).temperature_control_busy();'
+          then:
+            - logger.log: "Button pressed: LIGHTS"
+            - output.turn_on: spa_lights_out
+            - delay: 100ms
+            - output.turn_off: spa_lights_out
+          else:
+            - logger.log: "LIGHTS rejected during temperature adjustment"
 
   - platform: template
     name: "Spa Pumps"
     icon: "mdi:pump"
     on_press:
-      - logger.log: "Button pressed: PUMPS"
-      - output.turn_on: spa_pumps_out
-      - delay: 100ms
-      - output.turn_off: spa_pumps_out
+      - if:
+          condition:
+            lambda: 'return !id(display_handler).temperature_control_busy();'
+          then:
+            - logger.log: "Button pressed: PUMPS"
+            - output.turn_on: spa_pumps_out
+            - delay: 100ms
+            - output.turn_off: spa_pumps_out
+          else:
+            - logger.log: "PUMPS rejected during temperature adjustment"
 
   - platform: template
     name: "Set Spa High"
@@ -537,9 +606,7 @@ button:
     on_press:
       - script.execute:
           id: set_spa_target_temp
-          target_temp: !lambda |-
-            const float target = id(spa_high_target_temp).state;
-            return id(display_is_fahrenheit) ? (target - 32.0f) * 5.0f / 9.0f : target;
+          target_temp: !lambda 'return id(spa_high_target_temp).state;'
 
   - platform: template
     name: "Set Spa Low"
@@ -547,7 +614,5 @@ button:
     on_press:
       - script.execute:
           id: set_spa_target_temp
-          target_temp: !lambda |-
-            const float target = id(spa_low_target_temp).state;
-            return id(display_is_fahrenheit) ? (target - 32.0f) * 5.0f / 9.0f : target;
+          target_temp: !lambda 'return id(spa_low_target_temp).state;'
 

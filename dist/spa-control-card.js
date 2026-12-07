@@ -191,6 +191,10 @@ class SpaControlCard extends HTMLElement {
     // sensible defaults for temp buttons (warm/cool)
     if (!this.config.temp_up_entity) this.config.temp_up_entity = `button.${this._device_norm}_spa_warm`;
     if (!this.config.temp_down_entity) this.config.temp_down_entity = `button.${this._device_norm}_spa_cool`;
+    if (!this.config.target_entity) this.config.target_entity = `number.${this._device_norm}_spa_target_temperature`;
+    if (!this.config.display_unit_entity) this.config.display_unit_entity = `select.${this._device_norm}_spa_display_unit`;
+    if (!this.config.adjustment_status_entity) this.config.adjustment_status_entity = `sensor.${this._device_norm}_spa_temperature_adjustment`;
+    if (!this.config.heating_mode_entity) this.config.heating_mode_entity = `select.${this._device_norm}_spa_heating_mode`;
 
     // sensible defaults for pump and lights control buttons
     if (!this.config.pump_button_entity) this.config.pump_button_entity = `button.${this._device_norm}_spa_pumps`;
@@ -252,6 +256,26 @@ class SpaControlCard extends HTMLElement {
     const getState = id => id && this._hass.states && this._hass.states[id] ? this._hass.states[id] : null;
     const measState = getState(this.config.measured_entity);
     const setState = getState(this.config.set_entity);
+    const targetState = getState(this.config.target_entity);
+    const adjustmentState = getState(this.config.adjustment_status_entity);
+    const adjustment = adjustmentState && adjustmentState.state;
+    if (adjustment === 'Adjusting') this._observedAdjusting = true;
+    const displayUnitState = getState(this.config.display_unit_entity);
+    if (this._desiredTarget != null && displayUnitState &&
+        ['°C', '°F'].includes(displayUnitState.state) &&
+        displayUnitState.state !== this._desiredTargetUnit) {
+      this._desiredTarget = null;
+      this._observedAdjusting = false;
+    }
+    const observed = this._getNumericState(setState);
+    const observedDisplay = observed === null ? null : this._displayTemperature(observed, false);
+    const reachedDesired = adjustment === 'Reached' && targetState &&
+      Number(targetState.state) === this._desiredTarget && observedDisplay !== null &&
+      Math.round(observedDisplay) === this._desiredTarget;
+    if (this._observedAdjusting && reachedDesired) {
+      this._desiredTarget = null;
+      this._observedAdjusting = false;
+    }
 
     const fmt = s => {
       if (!s || s.state === 'unknown' || s.state === 'unavailable') return '—';
@@ -263,8 +287,39 @@ class SpaControlCard extends HTMLElement {
 
     const measSpan = this.querySelector('#big .meas');
     const setSpan = this.querySelector('#big .set');
+    const setRow = this.querySelector('#big .set-row');
     if (measSpan) measSpan.textContent = fmt(measState);
-    if (setSpan) setSpan.textContent = fmt(setState);
+    if (setSpan) {
+      if (this._desiredTarget == null) {
+        setSpan.textContent = fmt(setState);
+      } else {
+        const sensorUnit = setState && setState.attributes && setState.attributes.unit_of_measurement;
+        let value = this._desiredTarget;
+        let unit = this._desiredTargetUnit;
+        if (unit === '°F' && sensorUnit === '°C') value = (value - 32) * 5 / 9;
+        else if (unit === '°C' && sensorUnit === '°F') value = value * 9 / 5 + 32;
+        if (sensorUnit === '°C' || sensorUnit === '°F') unit = sensorUnit;
+        setSpan.textContent = `${Math.round(value * 10) / 10}${unit}`;
+      }
+    }
+    if (setRow) {
+      const pending = this._desiredTarget != null &&
+        (observedDisplay === null || Math.round(observedDisplay) !== this._desiredTarget);
+      setRow.style.color = pending ? 'var(--error-color, #db4437)' : 'var(--secondary-text-color)';
+    }
+    const statusEl = this.querySelector('#big #config_msg');
+    if (statusEl) {
+      statusEl.textContent = this._configMessage || (!targetState || targetState.state === 'unavailable' ? 'Target-temperature firmware unavailable' :
+        (!adjustment || ['Adjusting', 'Idle', 'Reached', 'unknown', 'unavailable'].includes(adjustment) ? '' : adjustment));
+    }
+    for (const selector of ['#temp_up_btn', '#temp_down_btn', '#set_high_btn', '#set_low_btn']) {
+      const el = this.querySelector(selector);
+      if (el) el.disabled = !targetState || targetState.state === 'unavailable';
+    }
+    for (const selector of ['#lights_btn', '#pump_btn', '#eco_btn', '#standard_btn', '#sleep_btn']) {
+      const el = this.querySelector(selector);
+      if (el) el.disabled = adjustment === 'Adjusting';
+    }
 
     // heater / pump / lights: show simple on/off state and subtle glow when active
     const heaterState = getState(this.config.heater_entity);
@@ -317,19 +372,31 @@ class SpaControlCard extends HTMLElement {
     const canShowModeControls = (this.config.show_mode_buttons !== false) && !!modeState && modeControlEnabled;
     if (modeStripEl) modeStripEl.style.display = canShowModeControls ? 'flex' : 'none';
 
-    // Mode label inside circle — reflects current mode state
+    // Mode label shows the requested mode until it matches the observed mode.
     const modeVal = modeState && modeState.state !== 'unknown' && modeState.state !== 'unavailable'
       ? modeState.state.toLowerCase() : '';
+    const modeSelect = getState(this.config.heating_mode_entity);
+    const selectedMode = modeSelect && ['Standard', 'Economy', 'Sleep'].includes(modeSelect.state)
+      ? modeSelect.state : null;
+    if (this._desiredMode && selectedMode === this._desiredMode &&
+        this._modeMatches(modeVal, this._desiredMode === 'Economy' ? 'eco' : this._desiredMode.toLowerCase())) {
+      this._desiredMode = null;
+    }
+    const requestedMode = this._desiredMode || selectedMode;
     const modeLabelEl = this.querySelector('#mode-label');
     if (modeLabelEl) {
-      if (this._modeMatches(modeVal, 'eco')) modeLabelEl.textContent = 'Economy';
+      if (requestedMode) modeLabelEl.textContent = requestedMode;
+      else if (this._modeMatches(modeVal, 'eco')) modeLabelEl.textContent = 'Economy';
       else if (this._modeMatches(modeVal, 'sleep')) modeLabelEl.textContent = 'Sleep';
       else if (this._modeMatches(modeVal, 'standard')) modeLabelEl.textContent = 'Standard';
       else modeLabelEl.textContent = '';
+      const pending = requestedMode &&
+        !this._modeMatches(modeVal, requestedMode === 'Economy' ? 'eco' : requestedMode.toLowerCase());
+      modeLabelEl.style.color = pending ? 'var(--error-color, #db4437)' : '';
     }
 
     // reflect busy state in controls (disable while adjusting set points)
-    const controlBlocks = this.querySelectorAll('.side-left, .side-right');
+    const controlBlocks = this.querySelectorAll('.spa-left, .spa-right');
     if (controlBlocks && controlBlocks.length) {
       controlBlocks.forEach(c => {
         c.style.pointerEvents = this._busy ? 'none' : 'auto';
@@ -349,6 +416,7 @@ class SpaControlCard extends HTMLElement {
 
   _showConfigMessage(msg) {
     // show a non-fatal config message inside the card so the editor doesn't break
+    this._configMessage = msg;
     if (!this._container) return;
     const el = this.querySelector('#big #config_msg');
     if (el) el.textContent = msg;
@@ -373,51 +441,78 @@ class SpaControlCard extends HTMLElement {
     return Number.isFinite(n) ? n : null;
   }
 
-  _sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+  _displayTemperature(value, reportError = true) {
+    const sensor = this._hass.states[this.config.set_entity];
+    const display = this._hass.states[this.config.display_unit_entity];
+    const sensorUnit = sensor && sensor.attributes && sensor.attributes.unit_of_measurement;
+    const displayUnit = display && display.state;
+    if ((sensorUnit !== '°C' && sensorUnit !== '°F') ||
+        (displayUnit !== '°C' && displayUnit !== '°F')) {
+      if (reportError) this._showConfigMessage('Temperature units unavailable');
+      return null;
+    }
+    if (sensorUnit === displayUnit) return value;
+    return displayUnit === '°F' ? value * 9 / 5 + 32 : (value - 32) * 5 / 9;
   }
 
-  async _pressButtonNTimes(entityId, times, delayMs = 300) {
-    for (let i = 0; i < times; i++) {
-      try {
-        await this._hass.callService('button', 'press', { entity_id: entityId });
-      } catch (e) {
-        console.warn('spa-control-card: press failed', entityId, e);
-      }
-      await this._sleep(delayMs);
+  async _setDisplayTarget(target) {
+    const entity = this._hass.states[this.config.target_entity];
+    if (!entity || entity.state === 'unavailable') {
+      this._showConfigMessage('Target-temperature firmware is unavailable');
+      return;
     }
+    const display = this._hass.states[this.config.display_unit_entity];
+    if (!display || !['°C', '°F'].includes(display.state)) {
+      this._showConfigMessage('Temperature units unavailable');
+      return;
+    }
+    const rounded = Math.round(target);
+    if (!Number.isFinite(rounded) || rounded < entity.attributes.min || rounded > entity.attributes.max) {
+      this._showConfigMessage('Target temperature is outside the available range');
+      return;
+    }
+    this._configMessage = '';
+    const adjustment = this._hass.states[this.config.adjustment_status_entity];
+    if (!adjustment || adjustment.state !== 'Adjusting') this._observedAdjusting = false;
+    this._desiredTarget = rounded;
+    this._desiredTargetUnit = display.state;
+    this._update();
+    const previous = this._targetQueue || Promise.resolve();
+    this._targetQueue = previous.then(async () => {
+      try {
+        await this._hass.callService('number', 'set_value', {
+          entity_id: this.config.target_entity, value: rounded
+        });
+      } catch (error) {
+        this._showConfigMessage('Could not send target temperature');
+        console.warn('spa-control-card: target request failed', error);
+      }
+    });
+    await this._targetQueue;
   }
 
   async _setToTarget(target) {
-    if (this._busy) return;
-    this._busy = true;
-    this._update();
-    const maxAttempts = 6;
-    const pressDelay = 280;
-    const verifyDelay = 500;
-    try {
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const cur = this._getNumericState(this._hass.states[this.config.set_entity]);
-        if (cur === null) break;
-        const diff = Math.round(target - cur);
-        if (diff === 0) return;
-        const times = Math.abs(diff);
-        const entityToPress = diff > 0 ? this.config.temp_up_entity : this.config.temp_down_entity;
-        await this._pressButtonNTimes(entityToPress, times, pressDelay);
-        await this._sleep(verifyDelay);
+    const converted = this._displayTemperature(target);
+    if (converted !== null) await this._setDisplayTarget(converted);
+  }
+
+  async _adjustTarget(direction) {
+    let target = this._desiredTarget;
+    if (target == null) {
+      const current = this._getNumericState(this._hass.states[this.config.set_entity]);
+      if (current === null) {
+        this._showConfigMessage('Set temperature unavailable');
+        return;
       }
-      // final verification
-      const final = this._getNumericState(this._hass.states[this.config.set_entity]);
-      if (final === null || Math.round(final) !== Math.round(target)) {
-        this._showConfigMessage('Unable to reach desired set temperature');
-      }
-    } finally {
-      this._busy = false;
-      this._update();
+      target = this._displayTemperature(current);
+      if (target === null) return;
+      target = Math.round(target);
     }
+    await this._setDisplayTarget(target + direction);
   }
 
   async _onSetHigh() {
+    if (this._busy) return;
     if (!this.config || typeof this.config.high_setting === 'undefined') return;
     const target = Number(this.config.high_setting);
     if (!Number.isFinite(target)) { this._showConfigMessage('Invalid high_setting'); return; }
@@ -425,6 +520,7 @@ class SpaControlCard extends HTMLElement {
   }
 
   async _onSetLow() {
+    if (this._busy) return;
     if (!this.config || typeof this.config.low_setting === 'undefined') return;
     const target = Number(this.config.low_setting);
     if (!Number.isFinite(target)) { this._showConfigMessage('Invalid low_setting'); return; }
@@ -433,20 +529,12 @@ class SpaControlCard extends HTMLElement {
 
   async _onTempUp() {
     if (this._busy) return;
-    this._busy = true;
-    this._update();
-    try { await this._hass.callService('button', 'press', { entity_id: this.config.temp_up_entity }); } catch (e) { console.warn(e); }
-    this._busy = false;
-    this._update();
+    await this._adjustTarget(1);
   }
 
   async _onTempDown() {
     if (this._busy) return;
-    this._busy = true;
-    this._update();
-    try { await this._hass.callService('button', 'press', { entity_id: this.config.temp_down_entity }); } catch (e) { console.warn(e); }
-    this._busy = false;
-    this._update();
+    await this._adjustTarget(-1);
   }
 
   async _onPump() {
@@ -475,31 +563,32 @@ class SpaControlCard extends HTMLElement {
     return false;
   }
 
-  // Set heating mode by pressing Warm then cycling Light until the target mode appears.
-  // Cycle order (manufacturer confirmed): St -> Ec -> SL -> St
   async _setToMode(targetMode) {
     if (this._busy) return;
+    const entity = this._hass.states[this.config.heating_mode_entity];
+    if (!entity || entity.state === 'unavailable') {
+      this._showConfigMessage('Heating mode control is unavailable');
+      return;
+    }
+    this._configMessage = '';
+    this._desiredMode = targetMode;
     this._busy = true;
     this._update();
     try {
-      // Each attempt: press Warm, wait 500ms, press Light, wait 1000ms, check mode
-      for (let i = 0; i < 8; i++) {
-        await this._hass.callService('button', 'press', { entity_id: this.config.temp_up_entity });
-        await this._sleep(500);
-        await this._hass.callService('button', 'press', { entity_id: this.config.lights_button_entity });
-        await this._sleep(1000); // allow firmware to detect stable mode code and HA to propagate
-        const ms = this._hass.states[this.config.mode_entity];
-        if (ms && this._modeMatches(ms.state.toLowerCase(), targetMode)) break;
-        if (i === 7) this._showConfigMessage('Could not set mode — check spa display');
-      }
-    } catch (e) { console.warn('spa-control-card: _setToMode failed', e); }
+      await this._hass.callService('select', 'select_option', {
+        entity_id: this.config.heating_mode_entity, option: targetMode
+      });
+    } catch (e) {
+      this._showConfigMessage('Could not send heating mode request');
+      console.warn('spa-control-card: _setToMode failed', e);
+    }
     this._busy = false;
     this._update();
   }
 
-  async _onEco()      { await this._setToMode('eco'); }
-  async _onStandard() { await this._setToMode('standard'); }
-  async _onSleep()    { await this._setToMode('sleep'); }
+  async _onEco()      { await this._setToMode('Economy'); }
+  async _onStandard() { await this._setToMode('Standard'); }
+  async _onSleep()    { await this._setToMode('Sleep'); }
 
   getCardSize() {
     return 4;

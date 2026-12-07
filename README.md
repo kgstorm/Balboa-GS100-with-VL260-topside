@@ -99,7 +99,12 @@ heating_mode_enable_entity: 'switch.esp32_spa_spa_heating_mode_control' # option
 
 ```
 
-The `Spa Heating Mode Control` and `Spa Filter Cycle Control` switches default to enabled and restore their last state after reboot. Turning either off prevents its related button presses and automatic read. When heating-mode control is off, the periodic set-temp refresh still sends a single Temp press; it suppresses the additional presses used for mode detection. Set `heating_mode_enable_entity` to the actual heating-mode control switch entity to hide the card's mode buttons when disabled; the filter-cycle selector remains an entity and is not displayed on this card.
+The card shows a selected set temperature immediately in red until confirmed
+topside feedback matches it. High/low card settings use the unit shown by the
+Home Assistant set-temperature sensor; the arrows step in the selected spa
+display unit. 
+The requested heating mode is also shown in red until the observed mode matches.
+
 
 If the card doesn't appear immediately, try a hard-refresh (Ctrl/Cmd+Shift+R) or clear the browser cache.
 
@@ -129,6 +134,7 @@ The device exposes the following entities in Home Assistant:
 
 - `sensor.<device_name>_spa_measured_temp` — current water temperature
 - `sensor.<device_name>_spa_set_temp` — current set temperature
+- `sensor.<device_name>_spa_temperature_adjustment` — target adjustment status or error
 - `binary_sensor.<device_name>_spa_heater_status` — heater on/off
 - `binary_sensor.<device_name>_spa_pump_status` — pump/jets on/off
 - `binary_sensor.<device_name>_spa_light_status` — light on/off
@@ -142,6 +148,7 @@ The device exposes the following entities in Home Assistant:
 - `switch.<device_name>_spa_filter_cycle_control` — enable or disable filter-cycle button control
 - `number.<device_name>_spa_high_temperature` — configurable high preset (15-105 in the selected display unit)
 - `number.<device_name>_spa_low_temperature` — configurable low preset (15-105 in the selected display unit)
+- `number.<device_name>_spa_target_temperature` — requested target in the spa display unit (15-105; actual spa limits may be narrower)
 - `button.<device_name>_spa_warm` — virtual warm button press
 - `button.<device_name>_spa_cool` — virtual cool button press
 - `button.<device_name>_set_spa_high` — apply the configured high temperature preset
