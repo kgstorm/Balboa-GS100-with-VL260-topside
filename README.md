@@ -207,6 +207,41 @@ Bit -> Segment
 
  - The remaining bits always appear LOW in my observation. I use them as a frame checksum. They are: Packet 1 bits 6, 3, 1, 0 and Packet 4 bit 0 (MSB to LSB).
 
+### Status bits on other controllers
+
+The indicator bits are not the same on every Balboa controller. On a **Balboa RS101 (VS series) with a VL-type 4-button panel** the frame format, timing and RJ45 pinout are identical, but the indicators are wired differently:
+
+| Indicator | GS100 + VL260 (default) | RS101 / VS series |
+|---|---|---|
+| Heater | Packet 1 bit 2 | Packet 4 bit 1 |
+| Pump (low or high speed) | Packet 4 bit 2 | Packet 1 bit 2 |
+| Light | Packet 4 bit 1 | **Packet 4 bit 0** |
+
+On the RS101 Packet 4 bit 0 is the light, not a checksum bit: with the default layout every frame is rejected while the light is on. Set the layout of your controller on the `inputs` sensor; when any indicator is mapped to `p4.0`, the Packet 4 checksum test is switched off automatically:
+
+```yaml
+sensor:
+  - platform: inputs
+    id: display_handler
+    status_bits:        # defaults: heater p1.2, pump p4.2, light p4.1
+      heater: p4.1
+      pump: p1.2
+      light: p4.0
+```
+
+To map an untested controller, add the diagnostic text sensor, press Light and Jets on the panel (or wait for the heater to start) and watch which bits change. `rej` counts frames that failed the checksum; if it climbs while something is on, that bit is an indicator, not a checksum:
+
+```yaml
+text_sensor:
+  - platform: inputs
+    parent_id: display_handler
+    type: raw_status    # e.g. "p1=0..0100 p4=001 rej=0" (s = digit segment bits)
+    name: "Spa Raw Status"
+    entity_category: diagnostic
+```
+
+Comparing the bits with the power draw of the tub (a smart plug or energy meter) makes the mapping unambiguous: on the RS101 the pump alone draws ~400 W (low speed) or ~900 W (high speed), the heater adds ~2.4 kW, the light ~5 W.
+
 
 - Timing observations (from logic analyzer):
   - Clock pulses: ~16 µs ON with ~21 µs gap between pulses.

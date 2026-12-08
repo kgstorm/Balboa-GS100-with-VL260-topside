@@ -14,7 +14,8 @@ CONFIG_SCHEMA = text_sensor.text_sensor_schema().extend({
     cv.Required('type'): cv.enum({
         'error_code': 'ERROR_CODE',
         'spa_mode': 'SPA_MODE',
-        'filter_cycle': 'FILTER_CYCLE'
+        'filter_cycle': 'FILTER_CYCLE',
+        'raw_status': 'RAW_STATUS'
     }),
 })
 
@@ -30,3 +31,5 @@ async def to_code(config):
         cg.add(parent.set_spa_mode_text_sensor(var))
     elif sensor_type == 'filter_cycle':
         cg.add(parent.set_filter_cycle_text_sensor(var))
+    elif sensor_type == 'raw_status':
+        cg.add(parent.set_raw_status_text_sensor(var))
