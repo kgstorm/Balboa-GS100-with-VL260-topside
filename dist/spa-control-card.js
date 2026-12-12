@@ -66,6 +66,7 @@ class SpaControlCard extends HTMLElement {
             #mode-label:empty { opacity:0; }
             .circle .meas { transform:translateY(9px); }
             #temp-group { display:flex; flex-direction:column; align-items:center; transform:translateY(-11px); }
+            #temp-group.with-water { transform:translateY(-26px); } /* room for the reference water row */
 
             /* Mode strip below the main row */
             #mode-strip { display:flex; flex-direction:row; gap:8px; width:100%; margin-top:12px; box-sizing:border-box; }
@@ -80,6 +81,7 @@ class SpaControlCard extends HTMLElement {
               .circle .meas { font-size:46px !important; transform:translateY(0); }
               .set-row { font-size:14px !important; margin-top:-8px !important; }
               #temp-group { transform:translateY(-6px); }
+              #temp-group.with-water { transform:translateY(-20px); }
               #mode-label { transform:translateY(0); }
               .side-button { height:38px; font-size:12px; }
               .mode-button { height:36px; font-size:13px; }
@@ -91,6 +93,7 @@ class SpaControlCard extends HTMLElement {
               .circle .meas { font-size:34px !important; transform:translateY(0); }
               .set-row { font-size:12px !important; margin-top:-2px !important; }
               #temp-group { transform:translateY(-7px); }
+              #temp-group.with-water { transform:translateY(-17px); }
               #mode-label { transform:translateY(0); }
               .side-button { height:32px; font-size:11px; }
               .inner-sensors ha-icon { width:22px !important; height:22px !important; }
@@ -104,16 +107,49 @@ class SpaControlCard extends HTMLElement {
               .mode-button { border-color:rgba(255,255,255,0.10); background:linear-gradient(#2a2a2a,#1d1d1d); color:var(--primary-text-color,#fff); }
             }
 
+            /* Optional reference water temperature above the main reading */
+            #water-row { display:flex; align-items:center; gap:3px; font-size:15px; font-weight:600; color:var(--secondary-text-color); transform:translateY(24px); cursor:pointer; }
+            #water-row ha-icon { --mdc-icon-size:17px; color:#4fc3f7; }
+            #water-row[hidden] { display:none; }
+            @container spa-card (max-width: 420px) { #water-row { font-size:13px; transform:translateY(15px); } }
+            @container spa-card (max-width: 340px) { #water-row { font-size:11px; transform:translateY(13px); } }
+            /* Optional power draw, top-left corner */
+            #power-row { position:absolute; top:8px; left:10px; display:flex; align-items:center; gap:2px; font-size:13px; font-weight:600; color:var(--secondary-text-color); cursor:pointer; z-index:1; }
+            #power-row ha-icon { --mdc-icon-size:16px; }
+            #power-row[hidden] { display:none; }
+            /* ESP32 Wi-Fi level as 4 bars, top-right corner */
+            #spa-card-outer { position:relative; }
+            #wifi-ind { position:absolute; top:10px; right:12px; display:flex; align-items:flex-end; gap:2px; height:16px; padding:2px; cursor:pointer; z-index:1; }
+            #wifi-ind span { width:4px; border-radius:1px; background:var(--divider-color,rgba(127,127,127,.35)); }
+            #wifi-ind span:nth-child(1) { height:25%; } #wifi-ind span:nth-child(2) { height:50%; }
+            #wifi-ind span:nth-child(3) { height:75%; } #wifi-ind span:nth-child(4) { height:100%; }
+            #wifi-ind[hidden] { display:none; }
+            /* Light / pump side buttons lit while the device is on */
+            .side-button.lit-light { border-color:#ffd54f !important; color:#ffb300; box-shadow:0 0 0 1px #ffd54f, 0 0 12px rgba(255,213,79,.55); }
+            .side-button.lit-pump { border-color:#03a9f4 !important; color:#03a9f4; box-shadow:0 0 0 1px #03a9f4, 0 0 12px rgba(3,169,244,.5); }
+            /* Set High / Set Low preset buttons: value + active highlight */
+            .side-button.preset { flex-direction:column; line-height:1.1; gap:1px; }
+            .side-button.preset .pl { font-size:12px; font-weight:700; }
+            .side-button.preset .pv { font-size:11px; font-weight:600; opacity:.75; }
+            .side-button.preset.active { border-color:var(--primary-color,#03a9f4) !important; color:var(--primary-color,#03a9f4); box-shadow:0 0 0 1px var(--primary-color,#03a9f4), 0 4px 10px rgba(0,0,0,0.15); }
+            .side-button.preset.busy { opacity:.6; }
+            /* Inline history panel (tap on the temperatures) */
+            #history-panel { width:100%; margin-top:10px; }
+            #history-panel[hidden] { display:none; }
+            #history-hint { font-size:11px; color:var(--secondary-text-color); text-align:center; margin-top:6px; opacity:.7; }
+
             /* Optional card title */
             .card-title { font-size:18px; font-weight:600; margin-bottom:10px; text-align:center; color:var(--primary-text-color); }
           </style>
           <div id="spa-card-outer" style="padding:14px 10px;box-sizing:border-box">
+            <div id="power-row" title="Spa power draw" hidden><ha-icon icon="mdi:flash"></ha-icon><span class="pw">—</span></div>
+            <div id="wifi-ind" title="ESP32 Wi-Fi" hidden><span></span><span></span><span></span><span></span></div>
             <div id="big" style="display:flex;flex-direction:column;align-items:center">
               <div id="card_title" class="card-title" style="display:none"></div>
               <div id="spa-row">
                 <!-- Left: Set Low, Temp Down, Lights -->
                 <div class="spa-left">
-                  <button id="set_low_btn" class="side-button" title="Set Low" style="display:none">Set Low</button>
+                  <button id="set_low_btn" class="side-button preset" title="Set Low" style="display:none"><span class="pl">Set Low</span><span class="pv"></span></button>
                   <button id="temp_down_btn" class="side-button" title="Temp Down"><ha-icon icon="mdi:chevron-down"></ha-icon></button>
                   <button id="lights_btn" class="side-button" title="Lights"><ha-icon icon="mdi:lightbulb"></ha-icon></button>
                 </div>
@@ -121,6 +157,7 @@ class SpaControlCard extends HTMLElement {
                 <!-- Circle -->
                 <div class="circle">
                   <div id="temp-group">
+                    <div id="water-row" title="Reference water temperature" hidden><ha-icon icon="mdi:water-thermometer"></ha-icon><span class="water">—</span></div>
                     <div id="mode-label"></div>
                     <div class="meas" style="font-size:60px;font-weight:700">—</div>
                     <div class="set-row" style="margin-top:0;font-size:18px;color:var(--secondary-text-color)"><span class="set-label">Set</span>: <span class="set">—</span></div>
@@ -134,18 +171,20 @@ class SpaControlCard extends HTMLElement {
                       <ha-icon id="pump_icon" icon="mdi:fan" style="width:34px;height:34px;color:var(--disabled-text-color,#bdbdbd);transform:translateY(12px);transition:transform .18s ease,filter .18s ease,color .18s ease"></ha-icon>
                     </div>
                     <div class="sensor lights" role="img" aria-label="Lights" style="display:flex;align-items:center;justify-content:center;">
-                      <ha-icon id="lights_icon" icon="mdi:string-lights" style="width:32px;height:32px;color:var(--disabled-text-color,#bdbdbd);transform:translateY(-8px);transition:transform .18s ease,filter .18s ease,color .18s ease"></ha-icon>
+                      <ha-icon id="lights_icon" icon="mdi:lightbulb" style="width:32px;height:32px;color:var(--disabled-text-color,#bdbdbd);transform:translateY(-8px);transition:transform .18s ease,filter .18s ease,color .18s ease"></ha-icon>
                     </div>
                   </div>
                 </div>
 
                 <!-- Right: Set High, Temp Up, Pump -->
                 <div class="spa-right">
-                  <button id="set_high_btn" class="side-button" title="Set High" style="display:none">Set High</button>
+                  <button id="set_high_btn" class="side-button preset" title="Set High" style="display:none"><span class="pl">Set High</span><span class="pv"></span></button>
                   <button id="temp_up_btn" class="side-button" title="Temp Up"><ha-icon icon="mdi:chevron-up"></ha-icon></button>
                   <button id="pump_btn" class="side-button" title="Pump"><ha-icon icon="mdi:fan"></ha-icon></button>
                 </div>
               </div>
+
+              <div id="history-panel" hidden></div>
 
               <!-- Mode strip: Eco / Standard / Sleep -->
               <div id="mode-strip">
@@ -181,6 +220,16 @@ class SpaControlCard extends HTMLElement {
     // User specified: set entity = sensor.${device}_set_temp
     if (!this.config.set_entity) this.config.set_entity = `sensor.${this._device_norm}_spa_set_temp`;
     if (!this.config.measured_entity) this.config.measured_entity = `sensor.${this._device_norm}_spa_measured_temp`;
+    // high_script/low_script: run an HA script instead of setting high_setting/low_setting directly
+    if (!this.config.high_number_entity) this.config.high_number_entity = `number.${this._device_norm}_spa_high_temperature`;
+    if (!this.config.low_number_entity) this.config.low_number_entity = `number.${this._device_norm}_spa_low_temperature`;
+    if (!this.config.wifi_entity) this.config.wifi_entity = `sensor.${this._device_norm}_wifi_signal`;
+    // Optional extras, shown only when configured / present:
+    //   water_entity: a reference water thermometer (e.g. a DS18B20) shown above the reading
+    //   power_entity: the tub's power draw (smart plug / energy meter), top-left corner
+    //   wifi_entity: ESP32 RSSI, 4 bars top-right (defaults to the ESPHome wifi_signal sensor)
+    if (!this.config.power_entity) this.config.power_entity = 'none';
+    if (!this.config.water_entity) this.config.water_entity = 'none';
 
     // sensible defaults for heater, pump and lights status sensors (binary_sensor states)
     // These use the device naming convention used by the ESP device firmware
@@ -222,6 +271,37 @@ class SpaControlCard extends HTMLElement {
       }
     };
 
+    // Tap on an indicator / Wi-Fi / power opens HA more-info; tap on the temperatures toggles the history panel
+    const setupInfo = (sel, cfgKey) => {
+      const el = this.querySelector(sel);
+      if (!el || el.__hasInfo) return;
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entityId = this.config[cfgKey];
+        if (!entityId) return;
+        const ev = new Event('hass-more-info', { bubbles: true, composed: true });
+        ev.detail = { entityId };
+        this.dispatchEvent(ev);
+      });
+      el.__hasInfo = true;
+    };
+    const setupHistory = (sel) => {
+      const el = this.querySelector(sel);
+      if (!el || el.__hasHist) return;
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => { e.stopPropagation(); this._toggleHistory(); });
+      el.__hasHist = true;
+    };
+    setupHistory('#big .meas');
+    setupHistory('#big .set-row');
+    setupHistory('#water-row');
+    setupInfo('#wifi-ind', 'wifi_entity');
+    setupInfo('#power-row', 'power_entity');
+    setupInfo('.sensor.heater', 'heater_entity');
+    setupInfo('.sensor.pump', 'pump_entity');
+    setupInfo('.sensor.lights', 'light_entity');
+
     setupBtn('#temp_up_btn', this._onTempUp);
     setupBtn('#temp_down_btn', this._onTempDown);
     setupBtn('#set_high_btn', this._onSetHigh);
@@ -234,8 +314,8 @@ class SpaControlCard extends HTMLElement {
 
     const setHighEl = this.querySelector('#set_high_btn');
     const setLowEl = this.querySelector('#set_low_btn');
-    if (setHighEl) setHighEl.style.display = (typeof this.config.high_setting !== 'undefined') ? 'flex' : 'none';
-    if (setLowEl) setLowEl.style.display = (typeof this.config.low_setting !== 'undefined') ? 'flex' : 'none';
+    if (setHighEl) setHighEl.style.display = (this.config.high_script || typeof this.config.high_setting !== 'undefined') ? 'flex' : 'none';
+    if (setLowEl) setLowEl.style.display = (this.config.low_script || typeof this.config.low_setting !== 'undefined') ? 'flex' : 'none';
 
     // Initial mode strip visibility handled in _update() because it depends on entity availability.
     const modeStripEl = this.querySelector('#mode-strip');
@@ -321,6 +401,75 @@ class SpaControlCard extends HTMLElement {
       if (el) el.disabled = adjustment === 'Adjusting';
     }
 
+    // Optional reference water reading, one decimal
+    const waterRow = this.querySelector('#water-row');
+    if (waterRow) {
+      const ws = this.config.water_entity !== 'none' ? getState(this.config.water_entity) : null;
+      waterRow.hidden = !ws;
+      const tg = this.querySelector('#temp-group');
+      if (tg) tg.classList.toggle('with-water', !!ws);
+      if (ws) {
+        const n = Number(ws.state);
+        const unit = (ws.attributes && ws.attributes.unit_of_measurement) || '°C';
+        waterRow.querySelector('.water').textContent = Number.isFinite(n) ? `${n.toFixed(1)}${unit}` : '—';
+      }
+    }
+    if (this._historyCard) this._historyCard.hass = this._hass;
+
+    // Optional power draw (W / kW); icon colour hints: >=2 kW heater, >=0.7 kW jets, otherwise pump
+    const pwEl = this.querySelector('#power-row');
+    if (pwEl) {
+      const ps = this.config.power_entity !== 'none' ? getState(this.config.power_entity) : null;
+      pwEl.hidden = !ps;
+      if (ps) {
+        const w = Number(ps.state);
+        const txt = !Number.isFinite(w) ? '—' : w >= 1000 ? `${(w / 1000).toFixed(1)} kW` : `${Math.round(w)} W`;
+        pwEl.querySelector('.pw').textContent = txt;
+        const icon = pwEl.querySelector('ha-icon');
+        icon.style.color = !Number.isFinite(w) || w < 50 ? '' : w >= 2000 ? '#ff7043' : w >= 700 ? '#03a9f4' : '#fbc02d';
+      }
+    }
+
+    // Wi-Fi bars from RSSI (dBm)
+    const wifiEl = this.querySelector('#wifi-ind');
+    if (wifiEl) {
+      const wst = this.config.wifi_entity !== 'none' ? getState(this.config.wifi_entity) : null;
+      wifiEl.hidden = !wst;
+      if (wst) {
+        // 4 bars like a phone antenna: relative quality, no numbers on screen
+        const v = Number(wst.state);
+        const ok = Number.isFinite(v);
+        const bars = !ok ? 0 : v >= -55 ? 4 : v >= -67 ? 3 : v >= -77 ? 2 : v >= -87 ? 1 : 0;
+        const color = bars >= 3 ? 'var(--success-color,#43a047)' : bars === 2 ? 'var(--warning-color,#ffa600)' : 'var(--error-color,#db4437)';
+        wifiEl.querySelectorAll('span').forEach((b, i) => { b.style.background = i < bars ? color : ''; });
+        const word = !ok ? 'offline' : ['very weak', 'weak', 'fair', 'good', 'excellent'][bars];
+        wifiEl.title = `ESP32 Wi-Fi: ${word}` + (ok ? ` (${Math.round(v)} dBm)` : '');
+      }
+    }
+
+    // Preset buttons show the temperature a press will set: high_setting/low_setting, or with
+    // high_script/low_script the firmware Spa High/Low numbers (fallback: card settings). Highlight the active one.
+    const presetVal = (script, numId, setting) => {
+      const fb = setting !== undefined && Number.isFinite(Number(setting)) ? Number(setting) : null;
+      if (!script) return fb;
+      const v = this._getNumericState(getState(numId));
+      return v !== null ? v : fb;
+    };
+    const hiVal = presetVal(this.config.high_script, this.config.high_number_entity, this.config.high_setting);
+    const loVal = presetVal(this.config.low_script, this.config.low_number_entity, this.config.low_setting);
+    const curSet = this._getNumericState(setState);
+    const hiBtn = this.querySelector('#set_high_btn'), loBtn = this.querySelector('#set_low_btn');
+    if (hiBtn) {
+      hiBtn.querySelector('.pl').textContent = this.config.high_label || 'Set High';
+      hiBtn.querySelector('.pv').textContent = hiVal !== null ? `${Math.round(hiVal)}°` : '';
+      hiBtn.classList.toggle('active', curSet !== null && hiVal !== null && curSet >= hiVal - 0.5);
+    }
+    if (loBtn) {
+      loBtn.querySelector('.pl').textContent = this.config.low_label || 'Set Low';
+      loBtn.querySelector('.pv').textContent = loVal !== null ? `${Math.round(loVal)}°` : '';
+      loBtn.classList.toggle('active', curSet !== null && loVal !== null && curSet <= loVal + 0.5);
+    }
+
     // heater / pump / lights: show simple on/off state and subtle glow when active
     const heaterState = getState(this.config.heater_entity);
     const pumpState = getState(this.config.pump_entity);
@@ -341,7 +490,7 @@ class SpaControlCard extends HTMLElement {
     if (pumpIcon) {
       const pumpVisible = pumpState && (pumpState.state === 'on' || pumpState.state === 'off');
       const pumpContainer = pumpIcon.closest('.sensor.pump');
-      if (pumpContainer) pumpContainer.style.display = pumpVisible ? 'flex' : 'none';
+      if (pumpContainer) pumpContainer.style.visibility = pumpVisible ? 'visible' : 'hidden'; // keep the slot so the other icons do not move
       if (pumpVisible) {
         const isOn = pumpState.state === 'on';
         pumpIcon.style.color = isOn ? '#03a9f4' : offColor; // bright blue when running
@@ -352,7 +501,7 @@ class SpaControlCard extends HTMLElement {
     if (lightsIcon) {
       const lightsVisible = lightsState && (lightsState.state === 'on' || lightsState.state === 'off');
       const lightsContainer = lightsIcon.closest('.sensor.lights');
-      if (lightsContainer) lightsContainer.style.display = lightsVisible ? 'flex' : 'none';
+      if (lightsContainer) lightsContainer.style.visibility = lightsVisible ? 'visible' : 'hidden'; // keep the slot so the other icons do not move
       if (lightsVisible) {
         const isOn = lightsState.state === 'on';
         // default is a binary_sensor for light status — simple on/off styling
@@ -360,6 +509,11 @@ class SpaControlCard extends HTMLElement {
         lightsIcon.style.filter = isOn ? 'drop-shadow(0 0 10px rgba(255,213,79,0.9))' : 'none';
       }
     }
+
+    // Light up the side buttons too
+    const lightsBtn = this.querySelector('#lights_btn'), pumpBtn = this.querySelector('#pump_btn');
+    if (lightsBtn) lightsBtn.classList.toggle('lit-light', !!(lightsState && lightsState.state === 'on'));
+    if (pumpBtn) pumpBtn.classList.toggle('lit-pump', !!(pumpState && pumpState.state === 'on'));
 
     const modeState = getState(this.config.mode_entity);
     const modeEnableState = this.config.heating_mode_enable_entity
@@ -407,6 +561,35 @@ class SpaControlCard extends HTMLElement {
     }
 
     // layout now purely CSS-driven; nothing to run here
+  }
+
+  // Inline history graph (reference water, panel water, set point, heater, pump, light)
+  async _toggleHistory() {
+    const panel = this.querySelector('#history-panel');
+    if (!panel) return;
+    if (!panel.hidden) { panel.hidden = true; return; }
+    panel.hidden = false;
+    if (!this._historyCard) {
+      try {
+        const helpers = await window.loadCardHelpers();
+        const ents = [];
+        const add = (id, name) => { if (id && id !== 'none' && this._hass.states[id]) ents.push({ entity: id, name }); };
+        add(this.config.water_entity, 'Water (reference)');
+        add(this.config.measured_entity, 'Water (panel)');
+        add(this.config.set_entity, 'Set');
+        add(this.config.heater_entity, 'Heater');
+        add(this.config.pump_entity, 'Pump');
+        add(this.config.light_entity, 'Light');
+        this._historyCard = await helpers.createCardElement({
+          type: 'history-graph', hours_to_show: Number(this.config.history_hours) || 24, entities: ents,
+        });
+        this._historyCard.hass = this._hass;
+        panel.appendChild(this._historyCard);
+      } catch (e) {
+        console.warn('spa-control-card: history failed', e);
+        panel.textContent = 'Could not build the history graph';
+      }
+    }
   }
 
   _normalizeDeviceName(name) {
@@ -511,8 +694,16 @@ class SpaControlCard extends HTMLElement {
     await this._setDisplayTarget(target + direction);
   }
 
+  async _runPreset(script, btnSel) {
+    const btn = this.querySelector(btnSel);
+    if (btn) { btn.classList.add('busy'); setTimeout(() => btn.classList.remove('busy'), 3000); }
+    try { await this._hass.callService('script', 'turn_on', { entity_id: script }); }
+    catch (e) { console.warn('spa-control-card: script failed', script, e); this._showConfigMessage('Could not run ' + script); }
+  }
+
   async _onSetHigh() {
     if (this._busy) return;
+    if (this.config && this.config.high_script) return this._runPreset(this.config.high_script, '#set_high_btn');
     if (!this.config || typeof this.config.high_setting === 'undefined') return;
     const target = Number(this.config.high_setting);
     if (!Number.isFinite(target)) { this._showConfigMessage('Invalid high_setting'); return; }
@@ -521,6 +712,7 @@ class SpaControlCard extends HTMLElement {
 
   async _onSetLow() {
     if (this._busy) return;
+    if (this.config && this.config.low_script) return this._runPreset(this.config.low_script, '#set_low_btn');
     if (!this.config || typeof this.config.low_setting === 'undefined') return;
     const target = Number(this.config.low_setting);
     if (!Number.isFinite(target)) { this._showConfigMessage('Invalid low_setting'); return; }

@@ -119,8 +119,38 @@ high_setting: 103         # optional - Temp for one button press to high temp
 low_setting: 80    # optional - Temp for one button press to low temp
 show_mode_buttons: true   # optional - show/hide Economy/Standard/Sleep buttons (default: true)
 heating_mode_enable_entity: 'switch.esp32_spa_spa_heating_mode_control' # optional - hide mode buttons while this switch is off
+# --- optional extras ---
+water_entity: 'sensor.hottub_water_temperature'  # optional - reference thermometer (e.g. DS18B20) shown above the reading
+power_entity: 'sensor.hottub_plug_power'         # optional - power draw (smart plug / energy meter), top-left corner
+wifi_entity: 'sensor.esp32_spa_wifi_signal'      # optional - default: sensor.<device>_wifi_signal; hidden if missing
+high_label: 'Comfort'     # optional - text on the Set High button (default: Set High)
+low_label: 'Economy'      # optional - text on the Set Low button (default: Set Low)
+high_script: 'script.spa_comfort'   # optional - run this script instead of the built-in Set High press
+low_script: 'script.spa_economy'    # optional - run this script instead of the built-in Set Low press
+history_hours: 24         # optional - span of the inline history graph (default: 24)
 
 ```
+
+Extras (all optional, nothing changes if you leave them out):
+
+- **Preset buttons** show the temperature a press will set and light up when the
+  current set point matches. With `high_script`/`low_script` the value comes from the
+  firmware `Spa High/Low Temperature` numbers (the script is expected to press the
+  firmware `Set Spa High/Low` buttons); otherwise it is `high_setting`/`low_setting`.
+  A button is shown when either its setting or its script is configured.
+- **Tap on the temperatures** (reading, set point or reference water) to open an
+  inline history graph; tap again to close it. Tap on an indicator, the Wi-Fi bars
+  or the power reading to open the Home Assistant more-info dialog.
+- **Light and jets side buttons** light up while the light / pump is on.
+- **Wi-Fi bars** need an ESPHome `wifi_signal` sensor:
+  ```yaml
+  sensor:
+    - platform: wifi_signal
+      name: "WiFi Signal"
+      update_interval: 60s
+  ```
+- **Reference water temperature**: the topside reading only updates while water
+  circulates; a separate probe in the water makes a handy cross-check.
 
 The card shows a selected set temperature immediately in red until confirmed
 topside feedback matches it. High/low card settings use the unit shown by the
