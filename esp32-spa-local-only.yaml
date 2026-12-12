@@ -102,6 +102,13 @@ text_sensor:
     type: error_code
     name: "Spa Error Code"
 
+  # Diagnostic: raw status bits of the display frame, handy to map an untested controller.
+  # - platform: inputs
+  #   parent_id: display_handler
+  #   type: raw_status
+  #   name: "Spa Raw Status"
+  #   entity_category: diagnostic
+
   - platform: inputs
     parent_id: display_handler
     type: spa_mode
@@ -141,6 +148,11 @@ text_sensor:
 sensor:
   - platform: inputs
     id: display_handler
+    # Indicator bit layout. Defaults fit the GS100 + VL260. For a Balboa RS101 (VS series) use:
+    # status_bits:
+    #   heater: p4.1
+    #   pump: p1.2
+    #   light: p4.0
     measured_temp:
       name: "Spa Measured Temp"
       id: spa_measured_temp
