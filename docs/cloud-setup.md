@@ -153,26 +153,6 @@ The module needs a stable name to connect to (required for TLS certificates).
    dismiss that discovery: cloud Home Assistant cannot directly reach the
    module's private home-network address.
 
-## Step 8 — Add the spa control card
-
-1. On the VM, install the card file:
-
-   ```bash
-   sudo mkdir -p /opt/spa-cloud/homeassistant/www
-   sudo curl -sSL -o /opt/spa-cloud/homeassistant/www/spa-control-card.js \
-     https://raw.githubusercontent.com/kgstorm/Balboa-GS100-with-VL260-topside/main/dist/spa-control-card.js
-   ```
-
-2. In Home Assistant, go to **Settings** → **Dashboards** → three-dot menu →
-   **Resources**, then select **Add resource**:
-   - **URL:** `/local/spa-control-card.js`
-   - **Resource type:** JavaScript Module
-3. Create a dashboard: go to **Settings** → **Dashboards** → **Add dashboard** →
-   **New dashboard from scratch**:
-   - **Title:** Spa
-4. Add the card to the dashboard (see the [README](../README.md#frontend) for the
-   card YAML). Use `esp32-spa` as the device name.
-
 ---
 
 ## Security notes
@@ -184,11 +164,6 @@ The module needs a stable name to connect to (required for TLS certificates).
 - **Web UI:** HTTPS only (Caddy). Protect it with a strong password + TOTP MFA.
 - **SSH:** key-only access (Oracle default). Consider restricting port 22 to your
   own IP in the Security List.
-- **Local setup page:** the module serves plain HTTP on your home network, with
-  the shared fixed username `spa` and password `balboawifi`. Anyone who knows
-  these credentials and can reach the module can change its settings. HTTP does
-  not encrypt the password or MQTT credentials. Use only on a trusted network;
-  never forward its port or expose it to the internet.
 
 ## FAQ
 
