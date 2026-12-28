@@ -82,6 +82,17 @@ text_sensor:
 
   - platform: inputs
     parent_id: display_handler
+    type: display
+    name: "Spa Display"
+
+  - platform: inputs
+    parent_id: display_handler
+    type: display_segments
+    name: "Spa Display Segments"
+    entity_category: diagnostic
+
+  - platform: inputs
+    parent_id: display_handler
     type: error_code
     name: "Spa Error Code"
 

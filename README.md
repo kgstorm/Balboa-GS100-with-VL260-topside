@@ -126,7 +126,13 @@ The card shows a selected set temperature immediately in red until confirmed
 topside feedback matches it. High/low card settings use the unit shown by the
 Home Assistant set-temperature sensor; the arrows step in the selected spa
 display unit. 
-The requested heating mode is also shown in red until the observed mode matches.
+The main display mirrors the topside, including mode codes, other characters,
+and blank flashes. Unmapped patterns are drawn as seven-segment symbols. The
+separate measured-temperature sensor retains the last measured value and can
+be stale. The display uses the spa's selected unit, without conversion; set
+`Spa Display Unit` to match the physical panel. Update the firmware before
+using this version of the card. The display is unavailable during the existing
+30-second startup guard and after five seconds without valid display frames.
 
 
 If the card doesn't appear immediately, try a hard-refresh (Ctrl/Cmd+Shift+R) or clear the browser cache.
@@ -158,7 +164,9 @@ performs the button presses locally. Each entry or step is attempted once and
 requires fresh display feedback. If it fails, the module stops without retrying
 or undoing the press; `Spa Menu Adjustment` reports that lights or jets may
 have changed. The user can try again. A successful filter selection sends one
-Pumps press to exit the menu.
+Pumps press to exit the menu. The card displays mode or filter failure and
+rejection messages for 10 seconds; the `Spa Menu Adjustment` sensor retains
+the status until another operation changes it.
 
 Some Balboa topsides do not implement heating-mode selection. On those panels
 the Light press may change the lights instead. If your panel does not respond
@@ -169,6 +177,8 @@ to a manual Temp+Light press, turn `Spa Heating Mode Control` off.
 The device exposes the following entities in Home Assistant:
 
 - `sensor.<device_name>_spa_measured_temp` — last observed water temperature; may be stale
+- `sensor.<device_name>_spa_display` — decoded topside display (`?` for an unmapped segment pattern)
+- `sensor.<device_name>_spa_display_segments` — raw display segments used by the card
 - `sensor.<device_name>_spa_set_temp` — current set temperature
 - `sensor.<device_name>_spa_temperature_adjustment` — target adjustment status or error
 - `sensor.<device_name>_spa_menu_adjustment` — mode/filter progress or failure

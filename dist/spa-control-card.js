@@ -15,7 +15,7 @@ cold_temp: 98
 
 Notes:
 - The editor supports explicit entity names for each entity (if automatic detection fails for your installation).
-- If scripts exist (e.g., script.spa_set_hot), the card will attempt to call them for Set Hot/Cold. Otherwise it will press the warm/cool button repeatedly until the set temp matches or a safety limit is reached.
+- Temperature and mode controls send targets to the module, which handles the button presses.
 - This card attempts to infer entity IDs from the `esp_device` config by trying a few common patterns. If you see warnings in the UI, fill in the explicit entity id fields in the editor.
 
 */
@@ -61,10 +61,9 @@ class SpaControlCard extends HTMLElement {
             /* Circle */
             .circle { --circle-size: 220px; position:relative; width:var(--circle-size); height:var(--circle-size); border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; background:var(--ha-card-background,var(--paper-card-background-color,var(--card-background-color,#121212))); box-shadow: inset 0 0 0 6px var(--primary-color, #03A9F4); flex-shrink:0; }
 
-            /* Mode label inside circle */
-            #mode-label { font-size:13px; font-weight:600; letter-spacing:0.06em; color:var(--primary-color,#03A9F4); text-transform:uppercase; height:16px; line-height:16px; margin-bottom:2px; opacity:1; transition:opacity .2s; transform:translateY(9px); }
-            #mode-label:empty { opacity:0; }
-            .circle .meas { transform:translateY(9px); }
+            .circle .meas { height:1.2em; line-height:1.2; transform:translateY(9px); }
+            .circle .meas svg { height:0.9em; width:auto; fill:currentColor; }
+            .circle .set-row { transform: translateY(7px); }
             #temp-group { display:flex; flex-direction:column; align-items:center; transform:translateY(-11px); }
 
             /* Mode strip below the main row */
@@ -80,7 +79,6 @@ class SpaControlCard extends HTMLElement {
               .circle .meas { font-size:46px !important; transform:translateY(0); }
               .set-row { font-size:14px !important; margin-top:-8px !important; }
               #temp-group { transform:translateY(-6px); }
-              #mode-label { transform:translateY(0); }
               .side-button { height:38px; font-size:12px; }
               .mode-button { height:36px; font-size:13px; }
             }
@@ -91,7 +89,6 @@ class SpaControlCard extends HTMLElement {
               .circle .meas { font-size:34px !important; transform:translateY(0); }
               .set-row { font-size:12px !important; margin-top:-2px !important; }
               #temp-group { transform:translateY(-7px); }
-              #mode-label { transform:translateY(0); }
               .side-button { height:32px; font-size:11px; }
               .inner-sensors ha-icon { width:22px !important; height:22px !important; }
               .inner-sensors { bottom:25px !important; width:58% !important; }
@@ -121,7 +118,6 @@ class SpaControlCard extends HTMLElement {
                 <!-- Circle -->
                 <div class="circle">
                   <div id="temp-group">
-                    <div id="mode-label"></div>
                     <div class="meas" style="font-size:60px;font-weight:700">—</div>
                     <div class="set-row" style="margin-top:0;font-size:18px;color:var(--secondary-text-color)"><span class="set-label">Set</span>: <span class="set">—</span></div>
                     <div id="config_msg" style="margin-top:6px;font-size:12px;color:var(--error-color)"></div>
@@ -181,6 +177,7 @@ class SpaControlCard extends HTMLElement {
     // User specified: set entity = sensor.${device}_set_temp
     if (!this.config.set_entity) this.config.set_entity = `sensor.${this._device_norm}_spa_set_temp`;
     if (!this.config.measured_entity) this.config.measured_entity = `sensor.${this._device_norm}_spa_measured_temp`;
+    if (!this.config.display_segments_entity) this.config.display_segments_entity = `sensor.${this._device_norm}_spa_display_segments`;
 
     // sensible defaults for heater, pump and lights status sensors (binary_sensor states)
     // These use the device naming convention used by the ESP device firmware
@@ -200,9 +197,6 @@ class SpaControlCard extends HTMLElement {
     // sensible defaults for pump and lights control buttons
     if (!this.config.pump_button_entity) this.config.pump_button_entity = `button.${this._device_norm}_spa_pumps`;
     if (!this.config.lights_button_entity) this.config.lights_button_entity = `button.${this._device_norm}_spa_lights`;
-
-    // spa mode sensor (tracks current heating mode: eco / standard / sleep)
-    if (!this.config.mode_entity) this.config.mode_entity = `sensor.${this._device_norm}_spa_mode`;
 
     // initial update
     this._update();
@@ -255,7 +249,7 @@ class SpaControlCard extends HTMLElement {
     if (!this._hass || !this.config || !this._container) return;
 
     const getState = id => id && this._hass.states && this._hass.states[id] ? this._hass.states[id] : null;
-    const measState = getState(this.config.measured_entity);
+    const displayState = getState(this.config.display_segments_entity);
     const setState = getState(this.config.set_entity);
     const targetState = getState(this.config.target_entity);
     const adjustmentState = getState(this.config.adjustment_status_entity);
@@ -290,7 +284,7 @@ class SpaControlCard extends HTMLElement {
     const measSpan = this.querySelector('#big .meas');
     const setSpan = this.querySelector('#big .set');
     const setRow = this.querySelector('#big .set-row');
-    if (measSpan) measSpan.textContent = fmt(measState);
+    if (measSpan) this._renderDisplay(measSpan, displayState, displayUnitState);
     if (setSpan) {
       if (this._desiredTarget == null) {
         setSpan.textContent = fmt(setState);
@@ -311,7 +305,7 @@ class SpaControlCard extends HTMLElement {
     }
     const statusEl = this.querySelector('#big #config_msg');
     if (statusEl) {
-      const menuError = menuState && /failed|rejected/i.test(menuState.state) ? menuState.state : '';
+      const menuError = this._menuErrorMessage(menuState);
       statusEl.textContent = this._configMessage || menuError || (!targetState || targetState.state === 'unavailable' ? 'Target-temperature firmware unavailable' :
         (!adjustment || ['Adjusting', 'Idle', 'Reached', 'unknown', 'unavailable'].includes(adjustment) ? '' : adjustment));
     }
@@ -364,39 +358,15 @@ class SpaControlCard extends HTMLElement {
       }
     }
 
-    const modeState = getState(this.config.mode_entity);
+    const modeSelect = getState(this.config.heating_mode_entity);
     const modeEnableState = this.config.heating_mode_enable_entity
       ? getState(this.config.heating_mode_enable_entity)
       : null;
     const modeControlEnabled = !this.config.heating_mode_enable_entity ||
       (modeEnableState && modeEnableState.state === 'on');
-    // Show mode controls only when explicitly enabled AND mode entity is present.
     const modeStripEl = this.querySelector('#mode-strip');
-    const canShowModeControls = (this.config.show_mode_buttons !== false) && !!modeState && modeControlEnabled;
+    const canShowModeControls = (this.config.show_mode_buttons !== false) && !!modeSelect && modeControlEnabled;
     if (modeStripEl) modeStripEl.style.display = canShowModeControls ? 'flex' : 'none';
-
-    // Mode label shows the requested mode until it matches the observed mode.
-    const modeVal = modeState && modeState.state !== 'unknown' && modeState.state !== 'unavailable'
-      ? modeState.state.toLowerCase() : '';
-    const modeSelect = getState(this.config.heating_mode_entity);
-    const selectedMode = modeSelect && ['Standard', 'Economy', 'Sleep'].includes(modeSelect.state)
-      ? modeSelect.state : null;
-    if (this._desiredMode && selectedMode === this._desiredMode &&
-        this._modeMatches(modeVal, this._desiredMode === 'Economy' ? 'eco' : this._desiredMode.toLowerCase())) {
-      this._desiredMode = null;
-    }
-    const requestedMode = this._desiredMode || selectedMode;
-    const modeLabelEl = this.querySelector('#mode-label');
-    if (modeLabelEl) {
-      if (requestedMode) modeLabelEl.textContent = requestedMode;
-      else if (this._modeMatches(modeVal, 'eco')) modeLabelEl.textContent = 'Economy';
-      else if (this._modeMatches(modeVal, 'sleep')) modeLabelEl.textContent = 'Sleep';
-      else if (this._modeMatches(modeVal, 'standard')) modeLabelEl.textContent = 'Standard';
-      else modeLabelEl.textContent = '';
-      const pending = requestedMode &&
-        !this._modeMatches(modeVal, requestedMode === 'Economy' ? 'eco' : requestedMode.toLowerCase());
-      modeLabelEl.style.color = pending ? 'var(--error-color, #db4437)' : '';
-    }
 
     // reflect busy state in controls (disable while adjusting set points)
     const controlBlocks = this.querySelectorAll('.spa-left, .spa-right');
@@ -410,6 +380,51 @@ class SpaControlCard extends HTMLElement {
     }
 
     // layout now purely CSS-driven; nothing to run here
+  }
+
+  _renderDisplay(element, state, unit) {
+    const raw = state && state.state;
+    if (typeof raw !== 'string' || !/^[0-9a-f]{6}$/i.test(raw)) {
+      element.textContent = '—';
+      return;
+    }
+    const parts = [0, 2, 4].map(offset => parseInt(raw.slice(offset, offset + 2), 16));
+    const [leading, left, right] = parts;
+    const digits = [0x7e, 0x30, 0x6d, 0x79, 0x33, 0x5b, 0x5f, 0x70, 0x7f, 0x73];
+    const digitLeft = digits.indexOf(left);
+    const digitRight = digits.indexOf(right);
+    if ((leading === 0 || leading === 0x30) && digitLeft >= 0 && digitRight >= 0) {
+      const suffix = unit && ['°C', '°F'].includes(unit.state) ? unit.state : '';
+      element.textContent = `${leading ? '1' : ''}${digitLeft}${digitRight}${suffix}`;
+      return;
+    }
+    if (leading === 0 && left === 0 && right === 0) {
+      element.textContent = '';
+      return;
+    }
+    const letters = {
+      0x01: '-', 0x37: 'H', 0x7e: 'O', 0x30: 'I', 0x4e: 'C',
+      0x77: 'A', 0x1f: 'b', 0x0e: 'L', 0x47: 'F', 0x3b: 'Y',
+      0x3d: 'd', 0x05: 'r', 0x5b: 'S', 0x15: 'n', 0x4f: 'E',
+      0x0f: 't', 0x0d: 'c',
+    };
+    const l = left === 0 ? ' ' : letters[left] ?? (digitLeft < 0 ? null : String(digitLeft));
+    const r = right === 0 ? ' ' : digitRight < 0 ? letters[right] : String(digitRight);
+    if ((leading === 0 || leading === 0x30) && l != null && r != null) {
+      element.textContent = `${leading ? '1' : ''}${l}${r}`;
+      return;
+    }
+    const shapes = [
+      [0x40, 4, 0, 22, 4], [0x20, 26, 4, 4, 24], [0x10, 26, 32, 4, 24],
+      [0x08, 4, 56, 22, 4], [0x04, 0, 32, 4, 24], [0x02, 0, 4, 4, 24],
+      [0x01, 4, 28, 22, 4],
+    ];
+    const visibleParts = leading === 0 ? [left, right] : parts;
+    const rects = visibleParts.map((value, index) => shapes
+      .filter(([bit]) => value & bit)
+      .map(([, x, y, width, height]) =>
+        `<rect x="${x + index * 36}" y="${y}" width="${width}" height="${height}"/>`).join('')).join('');
+    element.innerHTML = `<svg viewBox="0 0 ${visibleParts.length * 36 - 6} 60" role="img" aria-label="Spa display">${rects}</svg>`;
   }
 
   _normalizeDeviceName(name) {
@@ -427,7 +442,36 @@ class SpaControlCard extends HTMLElement {
     console.warn('spa-control-card config:', msg);
   }
 
+  _menuErrorMessage(menuState) {
+    const message = menuState && /failed|rejected/i.test(menuState.state) ? menuState.state : '';
+    const key = message ? `${this.config.menu_adjustment_entity}:${message}:${menuState.last_changed || ''}` : '';
+    if (key !== this._menuErrorKey) {
+      clearTimeout(this._menuErrorTimer);
+      this._menuErrorTimer = null;
+      this._menuErrorKey = key;
+      const now = Date.now();
+      const changed = menuState ? Date.parse(menuState.last_changed) : NaN;
+      this._menuErrorUntil = Number.isFinite(changed) ? Math.min(changed + 10000, now + 10000) : now + 10000;
+    }
+    if (!message) return '';
+    const remaining = this._menuErrorUntil - Date.now();
+    if (remaining <= 0) return '';
+    if (!this._menuErrorTimer) {
+      this._menuErrorTimer = setTimeout(() => {
+        this._menuErrorTimer = null;
+        this._update();
+      }, remaining);
+    }
+    return message;
+  }
+
+  connectedCallback() {
+    this._update();
+  }
+
   disconnectedCallback() {
+    clearTimeout(this._menuErrorTimer);
+    this._menuErrorTimer = null;
     if (this._resizeHandler) window.removeEventListener('resize', this._resizeHandler);
   }
 
@@ -558,14 +602,6 @@ class SpaControlCard extends HTMLElement {
     this._update();
   }
 
-  // Returns true if a mode state string matches the given target ('eco', 'standard', 'sleep')
-  _modeMatches(stateStr, target) {
-    if (target === 'eco')      return /economy|eco|^ec$/.test(stateStr);
-    if (target === 'standard') return /std|standard|^st$/.test(stateStr);
-    if (target === 'sleep')    return /sleep|^sl$|slp/.test(stateStr);
-    return false;
-  }
-
   async _setToMode(targetMode) {
     if (this._busy) return;
     const entity = this._hass.states[this.config.heating_mode_entity];
@@ -574,7 +610,6 @@ class SpaControlCard extends HTMLElement {
       return;
     }
     this._configMessage = '';
-    this._desiredMode = targetMode;
     this._busy = true;
     this._update();
     try {

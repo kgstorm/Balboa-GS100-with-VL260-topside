@@ -5,6 +5,7 @@
 #include "esphome/components/sensor/sensor.h"  // ensure Sensor base class is available
 #include "temperature_controller.h"
 #include "menu_controller.h"
+#include <cstdio>
 #include <string>
 #include <utility>
 
@@ -82,6 +83,13 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
   esphome::sensor::Sensor *set_temp_sensor_ = nullptr;
   // Text sensor for error codes
   esphome::text_sensor::TextSensor *error_text_sensor_ = nullptr;
+  esphome::text_sensor::TextSensor *display_text_sensor_ = nullptr;
+  esphome::text_sensor::TextSensor *display_segments_sensor_ = nullptr;
+  uint32_t display_candidate_ = 0;
+  uint32_t display_published_ = 0;
+  uint32_t display_last_frame_ = 0;
+  uint8_t display_repeats_ = 0;
+  bool display_available_ = false;
 
   // Binary sensors for discrete states
   esphome::binary_sensor::BinarySensor *heater_sensor_ = nullptr;  // derived from p1 bit5
@@ -146,6 +154,8 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
   void set_measured_temp_sensor(esphome::sensor::Sensor *s) { measured_temp_sensor_ = s; }
   void set_set_temp_sensor(esphome::sensor::Sensor *s) { set_temp_sensor_ = s; }
   void set_error_text_sensor(esphome::text_sensor::TextSensor *s) { error_text_sensor_ = s; }
+  void set_display_text_sensor(esphome::text_sensor::TextSensor *s) { display_text_sensor_ = s; }
+  void set_display_segments_sensor(esphome::text_sensor::TextSensor *s) { display_segments_sensor_ = s; }
   void set_spa_mode_text_sensor(esphome::text_sensor::TextSensor *s) { spa_mode_text_sensor_ = s; }
   void set_filter_cycle_text_sensor(esphome::text_sensor::TextSensor *s) { filter_cycle_text_sensor_ = s; }
 
@@ -273,6 +283,41 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     return '\0';
   }
 
+  void observe_display(uint8_t p1, uint8_t p2, uint8_t p3, uint32_t now) {
+    display_last_frame_ = now;
+    const uint32_t pattern = (static_cast<uint32_t>(p1 & 0x30) << 16) |
+                             (static_cast<uint32_t>(p2) << 8) | p3;
+    if (pattern == display_candidate_) {
+      if (display_repeats_ < 3) ++display_repeats_;
+    } else {
+      display_candidate_ = pattern;
+      display_repeats_ = 1;
+    }
+    if (display_repeats_ < 3 || (display_available_ && pattern == display_published_)) return;
+    display_available_ = true;
+    display_published_ = pattern;
+    char segments[7];
+    snprintf(segments, sizeof(segments), "%02X%02X%02X",
+             static_cast<unsigned>(p1 & 0x30), static_cast<unsigned>(p2), static_cast<unsigned>(p3));
+    if (display_segments_sensor_) display_segments_sensor_->publish_state(segments);
+
+    const int8_t d2 = decode_7seg(p2);
+    const int8_t d3 = decode_7seg(p3);
+    const char c2 = decode_7seg_char(p2);
+    const char c3 = decode_7seg_char(p3);
+    std::string text;
+    if ((p1 & 0x30) == 0x30) text += '1';
+    else if ((p1 & 0x30) != 0) text += '?';
+    if (d2 >= 0 && d3 >= 0) {
+      text += static_cast<char>('0' + d2);
+      text += static_cast<char>('0' + d3);
+    } else if (p2 != 0 || p3 != 0 || (p1 & 0x30) != 0) {
+      text += p2 == 0 ? ' ' : c2 ? c2 : d2 >= 0 ? static_cast<char>('0' + d2) : '?';
+      text += p3 == 0 ? ' ' : d3 >= 0 ? static_cast<char>('0' + d3) : c3 ? c3 : '?';
+    }
+    if (display_text_sensor_) display_text_sensor_->publish_state(text);
+  }
+
   // Translate known error codes to plain English
   static const char* translate_error_code(const std::string &code) {
     if (code == "--") return "unknown temperature (expected after power on)";
@@ -315,6 +360,12 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
 
   void loop() override {
     uint32_t now = esphome::millis();
+    if (display_available_ && now - display_last_frame_ >= 5000) {
+      display_available_ = false;
+      display_repeats_ = 0;
+      if (display_text_sensor_) display_text_sensor_->publish_state("unavailable");
+      if (display_segments_sensor_) display_segments_sensor_->publish_state("unavailable");
+    }
 
     // Ignore all incoming display frames during startup to avoid publishing transient values.
     if (now < STARTUP_IGNORE_MS) {
@@ -531,6 +582,7 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
 
     // Mark that we've seen a valid p4 frame (enables pump/light publishing)
     if (nbits >= 24) seen_p4_ = true;
+    observe_display(p1, p2, p3, now);
 
     // Decode the 7-seg patterns to digits
     int8_t digit2 = decode_7seg(p2);
@@ -544,8 +596,7 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     char c2_char = decode_7seg_char(p2);
     char c3_char = decode_7seg_char(p3);
 
-    // Detect mode code strings shown during set-temp flash: St (Standard), Ec (Economy), SL (Sleep)
-    // These appear in place of the blank (0x00) during the set-temp flashing sequence.
+    // Detect St (Standard), Ec (Economy), and SL (Sleep).
     bool is_mode_string = (c2_char == 'S' && c3_char == 't') ||  // St -> Standard
                           (c2_char == 'E' && c3_char == 'c') ||  // Ec -> Economy
                           (c2_char == 'S' && c3_char == 'L');    // SL -> Sleep
@@ -559,10 +610,10 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
         c3_char == 'c' ? "Fc" : "F" + std::to_string(digit3);
     menu_controller.observe(mode_feedback, filter_feedback, now);
 
-    // Treat blank (0x00) OR a mode string as a set-mode indicator for set-temp capture purposes
-    bool is_set_indicator = is_zero || is_mode_string;
+    // Mode codes can alternate with measured temperature in Economy and Sleep.
+    bool is_set_indicator = is_zero;
 
-    // Stability update for set-indicator detection (replaces old zero-only tracking)
+    // Stability update for blank-frame detection.
     if (candidate_is_zero == is_set_indicator) {
       if (stable_zero < 255) stable_zero++;
     } else {
@@ -598,13 +649,16 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
         if (candidate_mode_ == mode_str) { if (stable_mode_ < 255) stable_mode_++; }
         else                             { candidate_mode_ = mode_str; stable_mode_ = 1; }
 
+        if (!in_set_mode && stable_mode_ >= MODE_STABLE_THRESHOLD &&
+            (mode_str == "Economy" || mode_str == "Sleep")) {
+          last_normal_temp_seen_ = now;
+        }
         if (stable_mode_ >= MODE_STABLE_THRESHOLD && mode_str != last_mode_) {
           last_mode_ = mode_str;
           if (spa_mode_text_sensor_) spa_mode_text_sensor_->publish_state(last_mode_);
           ESP_LOGI(TAG, "Spa mode published: %s", last_mode_.c_str());
 
-          // Mode appearing means Light was pressed, ending the set-temp flash sequence.
-          // If we have a recent set temp potential, confirm and publish it now.
+          // Preserve a recent set-temperature candidate when the mode changes.
           if (in_set_mode && set_temp_potential >= 0 && set_temp_potential != last_set_temp
               && (now - last_candidate_temp_time <= 3000)) {
             last_set_temp = set_temp_potential;
@@ -685,7 +739,7 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     bool zero_stable = (stable_zero >= STABLE_THRESHOLD);
     bool temp_stable = (stable_temp >= STABLE_THRESHOLD);
 
-    // Set mode logic: detect set-indicator alternation (blank 0x00 OR mode string)
+    // Set mode logic: detect set-indicator alternation with blank frames.
     if (zero_stable && candidate_is_zero) {
       // We just saw a stable set indicator - update last_zero_seen_time
       last_zero_seen_time = now;
@@ -732,7 +786,7 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     }
     if (!in_set_mode && temp_stable && candidate_temp >= 0) last_normal_temp_seen_ = now;
 
-    // Publish set temp if we have a potential and see another set indicator (blank or mode string)
+    // Publish set temperature when a recent candidate is followed by a blank frame.
     if (zero_stable && candidate_is_zero && set_temp_potential >= 0 && set_temp_potential != last_set_temp) {
       // Optional safety: ensure the candidate temp was seen recently (within 3s) to avoid stale data
       if (now - last_candidate_temp_time <= 3000) {
