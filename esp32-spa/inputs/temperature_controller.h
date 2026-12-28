@@ -27,14 +27,19 @@ class TemperatureController {
   const char *error() const { return error_; }
   void fail(const char *error) { status_ = Status::FAILED; error_ = error; }
 
+  // The display may not react to a manual press straight away.
+  void note_manual_press(uint32_t now) { manual_press_ = now; }
+
   Press tick(uint32_t now, bool display_idle) {
+    // Tracked between requests so an already idle spa responds immediately.
+    if (!display_idle) last_busy_ = now;
     if (!active()) return Press::NONE;
     if (state_ == State::WAIT_IDLE) {
       if (now - idle_started_ >= 20000) {
         fail("Timed out waiting for the normal display");
       } else {
-        if (!display_idle) since_ = now;
-        if (display_idle && now - since_ >= 5000) return press(now, State::WAIT_INITIAL, Press::COOL);
+        if (display_idle && now - last_busy_ >= 5000 && now - manual_press_ >= 1000)
+          return press(now, State::WAIT_INITIAL, Press::COOL);
       }
     } else if (state_ == State::READY && now - since_ >= 400) {
       if (current_ == target_) {
@@ -87,6 +92,8 @@ class TemperatureController {
   const char *error_{""};
   uint32_t since_{0};
   uint32_t idle_started_{0};
+  uint32_t last_busy_{0};
+  uint32_t manual_press_{0};
   unsigned presses_{0};
   int current_{0};
   int target_{0};

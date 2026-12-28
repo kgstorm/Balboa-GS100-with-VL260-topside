@@ -125,7 +125,15 @@ heating_mode_enable_entity: 'switch.esp32_spa_spa_heating_mode_control' # option
 The card shows a selected set temperature immediately in red until confirmed
 topside feedback matches it. High/low card settings use the unit shown by the
 Home Assistant set-temperature sensor; the arrows step in the selected spa
-display unit. 
+display unit. Rapid arrow taps are combined into one target request after one
+second without another tap. High/low presets are sent immediately.
+If the set temperature is not yet known, the first arrow tap only presses Warm
+to read it, and further taps are ignored until it appears. If nothing arrives
+within 3 seconds, the card warns you to check Wi-Fi; tap again to retry. A late
+reply is still accepted. High/low presets work straight away.
+The card accepts targets from 80–104°F or 26–40°C according to `Spa Display
+Unit`, even if Home Assistant displays the set temperature in another unit.
+The physical spa may enforce a narrower range.
 The main display mirrors the topside, including mode codes, other characters,
 and blank flashes. Unmapped patterns are drawn as seven-segment symbols. The
 separate measured-temperature sensor retains the last measured value and can
@@ -133,6 +141,12 @@ be stale. The display uses the spa's selected unit, without conversion; set
 `Spa Display Unit` to match the physical panel. Update the firmware before
 using this version of the card. The display is unavailable during the existing
 30-second startup guard and after five seconds without valid display frames.
+If an adjustment fails or receives no feedback within 10 seconds, the card
+returns to the last observed set temperature. Transient temperature, mode,
+filter, and request warnings disappear after 10 seconds; the underlying
+adjustment sensors retain their status until another operation changes it.
+This does not cancel an active firmware operation. Actual spa diagnostic
+codes continue to mirror the topside and are not cleared by the warning timer.
 
 
 If the card doesn't appear immediately, try a hard-refresh (Ctrl/Cmd+Shift+R) or clear the browser cache.

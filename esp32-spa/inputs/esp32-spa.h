@@ -175,7 +175,10 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     return true;
   }
 
-  void end_manual_output() { manual_output_active_ = false; }
+  void end_manual_output() {
+    manual_output_active_ = false;
+    temperature_controller.note_manual_press(esphome::millis());
+  }
   bool request_mode(const std::string &target) {
     if (controls_busy() || !menu_controller.start_mode(target)) {
       ESP_LOGW(TAG, "Mode request rejected: invalid target or another operation is active");

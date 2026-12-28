@@ -8,9 +8,22 @@ using Press = Controller::Press;
 using Status = Controller::Status;
 
 int main() {
+  Controller idle;
+  idle.tick(1000, false);
+  idle.tick(60000, true);
+  assert(idle.request(38, 60000));
+  assert(idle.tick(60000, true) == Press::COOL);
+
+  Controller manual;
+  manual.note_manual_press(60000);
+  assert(manual.request(38, 60200));
+  assert(manual.tick(60999, true) == Press::NONE);
+  assert(manual.tick(61000, true) == Press::COOL);
+
   Controller c;
   assert(!c.request(106, 0));
   assert(c.request(88, 100));
+  assert(c.tick(100, false) == Press::NONE);
   assert(c.tick(5000, true) == Press::NONE);
   assert(c.tick(5100, true) == Press::COOL);
   c.observe(85, 5200);

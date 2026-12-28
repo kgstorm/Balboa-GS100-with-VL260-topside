@@ -65,6 +65,8 @@ class SpaControlCard extends HTMLElement {
             .circle .meas svg { height:0.9em; width:auto; fill:currentColor; }
             .circle .set-row { transform: translateY(7px); }
             #temp-group { display:flex; flex-direction:column; align-items:center; transform:translateY(-11px); }
+            #config_msg { width:100%; box-sizing:border-box; margin-top:6px; font-size:12px; color:var(--error-color); text-align:center; overflow-wrap:anywhere; }
+            #config_msg:empty { display:none; }
 
             /* Mode strip below the main row */
             #mode-strip { display:flex; flex-direction:row; gap:8px; width:100%; margin-top:12px; box-sizing:border-box; }
@@ -120,7 +122,6 @@ class SpaControlCard extends HTMLElement {
                   <div id="temp-group">
                     <div class="meas" style="font-size:60px;font-weight:700">—</div>
                     <div class="set-row" style="margin-top:0;font-size:18px;color:var(--secondary-text-color)"><span class="set-label">Set</span>: <span class="set">—</span></div>
-                    <div id="config_msg" style="margin-top:6px;font-size:12px;color:var(--error-color)"></div>
                   </div>
                   <div class="inner-sensors" style="position:absolute;left:50%;bottom:18px;transform:translateX(-50%);width:48%;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:auto">
                     <div class="sensor heater" role="img" aria-label="Heater" style="display:flex;align-items:center;justify-content:center;">
@@ -142,6 +143,8 @@ class SpaControlCard extends HTMLElement {
                   <button id="pump_btn" class="side-button" title="Pump"><ha-icon icon="mdi:fan"></ha-icon></button>
                 </div>
               </div>
+
+              <div id="config_msg"></div>
 
               <!-- Mode strip: Eco / Standard / Sleep -->
               <div id="mode-strip">
@@ -256,21 +259,46 @@ class SpaControlCard extends HTMLElement {
     const menuState = getState(this.config.menu_adjustment_entity);
     const adjustment = adjustmentState && adjustmentState.state;
     if (adjustment === 'Adjusting') this._observedAdjusting = true;
+    const adjustmentErrorKey = this._adjustmentErrorKey(adjustmentState);
+    if (this._desiredTarget != null && adjustmentErrorKey &&
+        (this._observedAdjusting || adjustmentErrorKey !== this._requestAdjustmentErrorKey)) {
+      this._cancelPendingTarget();
+      this._desiredTarget = null;
+      this._observedAdjusting = false;
+      this._cancelTargetFeedback();
+    }
     const displayUnitState = getState(this.config.display_unit_entity);
     if (this._desiredTarget != null && displayUnitState &&
         ['°C', '°F'].includes(displayUnitState.state) &&
         displayUnitState.state !== this._desiredTargetUnit) {
+      const pendingTap = !!this._targetDebounceTimer;
+      this._cancelPendingTarget();
       this._desiredTarget = null;
       this._observedAdjusting = false;
+      this._cancelTargetFeedback();
+      if (pendingTap) this._showConfigMessage('Temperature request cancelled because the display unit changed');
     }
     const observed = this._getNumericState(setState);
+    const setRead = this._setRead;
+    if (setRead && observed !== null && observed !== setRead.value) {
+      // The first value reported can be transient, so wait for it to hold.
+      setRead.value = observed;
+      if (setRead.expired) {
+        // A late reply: withdraw the no-response warning.
+        setRead.expired = false;
+        this._configMessage = '';
+      }
+      clearTimeout(setRead.timer);
+      setRead.timer = setTimeout(() => this._cancelSetRead(), 1500);
+    }
     const observedDisplay = observed === null ? null : this._displayTemperature(observed, false);
     const reachedDesired = adjustment === 'Reached' && targetState &&
       Number(targetState.state) === this._desiredTarget && observedDisplay !== null &&
       Math.round(observedDisplay) === this._desiredTarget;
-    if (this._observedAdjusting && reachedDesired) {
+    if (this._observedAdjusting && reachedDesired && this._targetSentRequestId === this._targetRequestId) {
       this._desiredTarget = null;
       this._observedAdjusting = false;
+      this._cancelTargetFeedback();
     }
 
     const fmt = s => {
@@ -306,8 +334,15 @@ class SpaControlCard extends HTMLElement {
     const statusEl = this.querySelector('#big #config_msg');
     if (statusEl) {
       const menuError = this._menuErrorMessage(menuState);
-      statusEl.textContent = this._configMessage || menuError || (!targetState || targetState.state === 'unavailable' ? 'Target-temperature firmware unavailable' :
-        (!adjustment || ['Adjusting', 'Idle', 'Reached', 'unknown', 'unavailable'].includes(adjustment) ? '' : adjustment));
+      const staleAdjustmentError = this._desiredTarget != null && !this._observedAdjusting &&
+        adjustmentErrorKey && adjustmentErrorKey === this._requestAdjustmentErrorKey;
+      const adjustmentError = this._timedWarning('adjustment', adjustmentErrorKey && !staleAdjustmentError ? adjustment : '',
+        this.config.adjustment_status_entity, adjustmentState && adjustmentState.last_changed);
+      const targetUnavailable = this._timedWarning('targetUnavailable',
+        !targetState || targetState.state === 'unavailable' ? 'Target-temperature firmware unavailable' : '',
+        this.config.target_entity, targetState && targetState.last_changed);
+      const configError = this._timedWarning('config', this._configMessage || '', this._configMessageSequence, null);
+      statusEl.textContent = configError || menuError || targetUnavailable || adjustmentError;
     }
     for (const selector of ['#temp_up_btn', '#temp_down_btn', '#set_high_btn', '#set_low_btn']) {
       const el = this.querySelector(selector);
@@ -435,30 +470,43 @@ class SpaControlCard extends HTMLElement {
   _showConfigMessage(msg) {
     // show a non-fatal config message inside the card so the editor doesn't break
     this._configMessage = msg;
-    if (!this._container) return;
-    const el = this.querySelector('#big #config_msg');
-    if (el) el.textContent = msg;
+    this._configMessageSequence = (this._configMessageSequence || 0) + 1;
+    if (this._container) this._update();
     // also output to console for easy debugging
     console.warn('spa-control-card config:', msg);
   }
 
+  _adjustmentErrorKey(state) {
+    if (!state || !state.state || ['Adjusting', 'Idle', 'Reached', 'unknown', 'unavailable'].includes(state.state)) return '';
+    return `${this.config.adjustment_status_entity}:${state.state}:${state.last_changed || ''}`;
+  }
+
   _menuErrorMessage(menuState) {
     const message = menuState && /failed|rejected/i.test(menuState.state) ? menuState.state : '';
-    const key = message ? `${this.config.menu_adjustment_entity}:${message}:${menuState.last_changed || ''}` : '';
-    if (key !== this._menuErrorKey) {
-      clearTimeout(this._menuErrorTimer);
-      this._menuErrorTimer = null;
-      this._menuErrorKey = key;
-      const now = Date.now();
-      const changed = menuState ? Date.parse(menuState.last_changed) : NaN;
-      this._menuErrorUntil = Number.isFinite(changed) ? Math.min(changed + 10000, now + 10000) : now + 10000;
+    return this._timedWarning('menu', message, this.config.menu_adjustment_entity, menuState && menuState.last_changed);
+  }
+
+  _timedWarning(slot, message, source, lastChanged) {
+    if (!this._warnings) this._warnings = {};
+    let warning = this._warnings[slot];
+    if (!message) {
+      if (warning) clearTimeout(warning.timer);
+      delete this._warnings[slot];
+      return '';
     }
-    if (!message) return '';
-    const remaining = this._menuErrorUntil - Date.now();
+    const key = `${source}:${message}:${lastChanged || ''}`;
+    if (!warning || warning.key !== key) {
+      if (warning) clearTimeout(warning.timer);
+      const now = Date.now();
+      const changed = Date.parse(lastChanged);
+      warning = { key, timer: null, until: Number.isFinite(changed) ? Math.min(changed + 10000, now + 10000) : now + 10000 };
+      this._warnings[slot] = warning;
+    }
+    const remaining = warning.until - Date.now();
     if (remaining <= 0) return '';
-    if (!this._menuErrorTimer) {
-      this._menuErrorTimer = setTimeout(() => {
-        this._menuErrorTimer = null;
+    if (!warning.timer) {
+      warning.timer = setTimeout(() => {
+        warning.timer = null;
         this._update();
       }, remaining);
     }
@@ -467,11 +515,24 @@ class SpaControlCard extends HTMLElement {
 
   connectedCallback() {
     this._update();
+    this._scheduleTargetFeedback();
   }
 
   disconnectedCallback() {
-    clearTimeout(this._menuErrorTimer);
-    this._menuErrorTimer = null;
+    this._cancelSetRead();
+    if (this._desiredTarget != null && this._targetSentRequestId !== this._targetRequestId) {
+      this._cancelPendingTarget();
+      this._desiredTarget = null;
+      this._observedAdjusting = false;
+      this._cancelTargetFeedback();
+      this._showConfigMessage('Temperature request cancelled because the card was closed');
+    }
+    for (const warning of Object.values(this._warnings || {})) {
+      clearTimeout(warning.timer);
+      warning.timer = null;
+    }
+    clearTimeout(this._targetFeedbackTimer);
+    this._targetFeedbackTimer = null;
     if (this._resizeHandler) window.removeEventListener('resize', this._resizeHandler);
   }
 
@@ -502,7 +563,38 @@ class SpaControlCard extends HTMLElement {
     return displayUnit === '°F' ? value * 9 / 5 + 32 : (value - 32) * 5 / 9;
   }
 
-  async _setDisplayTarget(target) {
+  _cancelTargetFeedback() {
+    clearTimeout(this._targetFeedbackTimer);
+    this._targetFeedbackTimer = null;
+    this._pendingFeedback = null;
+  }
+
+  _cancelPendingTarget() {
+    clearTimeout(this._targetDebounceTimer);
+    this._targetDebounceTimer = null;
+    this._targetRequestId = (this._targetRequestId || 0) + 1;
+  }
+
+  _scheduleTargetFeedback() {
+    const pending = this._pendingFeedback;
+    if (!pending || this._targetFeedbackTimer) return;
+    this._targetFeedbackTimer = setTimeout(() => {
+      this._targetFeedbackTimer = null;
+      if (this._pendingFeedback !== pending) return;
+      this._pendingFeedback = null;
+      if (pending.requestId !== this._targetRequestId || this._desiredTarget == null || this._observedAdjusting) return;
+      const observed = this._getNumericState(this._hass.states[this.config.set_entity]);
+      const displayed = observed === null ? null : this._displayTemperature(observed, false);
+      const targetState = this._hass.states[this.config.target_entity];
+      const confirmed = displayed !== null && Math.round(displayed) === pending.target &&
+        targetState && Number(targetState.state) === pending.target;
+      this._desiredTarget = null;
+      if (confirmed) this._update();
+      else this._showConfigMessage('No set-temperature feedback received');
+    }, Math.max(0, pending.until - Date.now()));
+  }
+
+  async _setDisplayTarget(target, debounce = false) {
     const entity = this._hass.states[this.config.target_entity];
     if (!entity || entity.state === 'unavailable') {
       this._showConfigMessage('Target-temperature firmware is unavailable');
@@ -514,24 +606,66 @@ class SpaControlCard extends HTMLElement {
       return;
     }
     const rounded = Math.round(target);
+    const [minimum, maximum] = display.state === '°F' ? [80, 104] : [26, 40];
+    if (Number.isFinite(rounded) && (rounded < minimum || rounded > maximum)) {
+      this._showConfigMessage(`Target temperature must be ${minimum}-${maximum}${display.state}`);
+      return;
+    }
     if (!Number.isFinite(rounded) || rounded < entity.attributes.min || rounded > entity.attributes.max) {
       this._showConfigMessage('Target temperature is outside the available range');
       return;
     }
     this._configMessage = '';
+    this._cancelSetRead();
     const adjustment = this._hass.states[this.config.adjustment_status_entity];
     if (!adjustment || adjustment.state !== 'Adjusting') this._observedAdjusting = false;
+    this._requestAdjustmentErrorKey = this._adjustmentErrorKey(adjustment);
     this._desiredTarget = rounded;
     this._desiredTargetUnit = display.state;
+    clearTimeout(this._targetDebounceTimer);
+    this._targetDebounceTimer = null;
+    const requestId = this._targetRequestId = (this._targetRequestId || 0) + 1;
+    const targetEntity = this.config.target_entity;
+    const targetUnit = display.state;
+    this._cancelTargetFeedback();
     this._update();
+    if (requestId !== this._targetRequestId) return;
+    if (debounce) {
+      this._targetDebounceTimer = setTimeout(() => {
+        this._targetDebounceTimer = null;
+        this._sendDisplayTarget(rounded, requestId, targetEntity, targetUnit);
+      }, 1000);
+      return;
+    }
+    await this._sendDisplayTarget(rounded, requestId, targetEntity, targetUnit);
+  }
+
+  async _sendDisplayTarget(rounded, requestId, targetEntity, targetUnit) {
     const previous = this._targetQueue || Promise.resolve();
     this._targetQueue = previous.then(async () => {
+      if (requestId !== this._targetRequestId) return;
       try {
+        const entity = this._hass.states[targetEntity];
+        const display = this._hass.states[this.config.display_unit_entity];
+        if (this.config.target_entity !== targetEntity || !entity || entity.state === 'unavailable' ||
+            !display || display.state !== targetUnit || this._hass.connected === false ||
+            rounded < entity.attributes.min || rounded > entity.attributes.max) {
+          throw new Error('Target control or display unit changed before sending');
+        }
+        this._targetSentRequestId = requestId;
+        this._pendingFeedback = { requestId, target: rounded, until: Date.now() + 10000 };
+        this._scheduleTargetFeedback();
         await this._hass.callService('number', 'set_value', {
-          entity_id: this.config.target_entity, value: rounded
+          entity_id: targetEntity, value: rounded
         });
       } catch (error) {
-        this._showConfigMessage('Could not send target temperature');
+        if (requestId === this._targetRequestId) {
+          this._cancelTargetFeedback();
+          this._desiredTarget = null;
+          this._observedAdjusting = false;
+          this._showConfigMessage('Could not send target temperature');
+          this._update();
+        }
         console.warn('spa-control-card: target request failed', error);
       }
     });
@@ -543,19 +677,54 @@ class SpaControlCard extends HTMLElement {
     if (converted !== null) await this._setDisplayTarget(converted);
   }
 
+  _cancelSetRead() {
+    clearTimeout(this._setRead && this._setRead.timer);
+    this._setRead = null;
+  }
+
+  // The first temperature press only shows the set temperature; it does not change it.
+  async _readSetTemperature() {
+    const entityId = this.config.temp_up_entity;
+    const button = this._hass.states[entityId];
+    const sensor = this._hass.states[this.config.set_entity];
+    if (!sensor || sensor.state === 'unavailable' || !button || button.state === 'unavailable') {
+      this._showConfigMessage('Set temperature unavailable');
+      return;
+    }
+    this._cancelSetRead();
+    const read = this._setRead = { value: null, expired: false };
+    // Keep the read open after warning so that a late reply is still accepted.
+    read.timer = setTimeout(() => {
+      read.expired = true;
+      this._showConfigMessage('No response from spa. Check Wi-Fi and try again');
+    }, 3000);
+    this._configMessage = '';
+    this._update();
+    try {
+      await this._hass.callService('button', 'press', { entity_id: entityId });
+    } catch (error) {
+      if (this._setRead === read) {
+        this._cancelSetRead();
+        this._showConfigMessage('Could not request set temperature');
+      }
+      console.warn('spa-control-card: set temperature request failed', error);
+    }
+  }
+
   async _adjustTarget(direction) {
     let target = this._desiredTarget;
     if (target == null) {
+      if (this._setRead && !this._setRead.expired) return;
       const current = this._getNumericState(this._hass.states[this.config.set_entity]);
       if (current === null) {
-        this._showConfigMessage('Set temperature unavailable');
+        await this._readSetTemperature();
         return;
       }
       target = this._displayTemperature(current);
       if (target === null) return;
       target = Math.round(target);
     }
-    await this._setDisplayTarget(target + direction);
+    await this._setDisplayTarget(target + direction, true);
   }
 
   async _onSetHigh() {
