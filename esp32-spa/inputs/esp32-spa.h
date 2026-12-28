@@ -4,6 +4,7 @@
 #include "esphome/core/log.h"
 #include "esphome/components/sensor/sensor.h"  // ensure Sensor base class is available
 #include "temperature_controller.h"
+#include "menu_controller.h"
 #include <string>
 #include <utility>
 
@@ -99,18 +100,13 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
   // Error code stability tracking
   std::string candidate_error = ""; uint8_t stable_error = 0;
 
-  // When false, the component never injects the Temp+Light combo used to read or
-  // change the heating mode. Driven from YAML by the "Spa Heating Mode Control"
-  // switch, which otherwise only reaches the scripts, not this class.
-  // Panels that do not implement mode selection treat every injected Light press
-  // as a lighting colour/mode change, so the combo must be suppressed there.
-  bool mode_control_enabled = true;
   TemperatureController temperature_controller;
+  MenuController menu_controller;
+  bool menu_output_active_ = false;
+  bool manual_output_active_ = false;
   bool temperature_observation_pending_ = false;
   bool temperature_output_active_ = false;
   uint32_t last_normal_temp_seen_ = 0;
-  bool boot_refresh_pending_ = true;
-  bool auto_refresh_active_ = false;
 
   // Spa mode text sensor and state
   esphome::text_sensor::TextSensor *spa_mode_text_sensor_ = nullptr;
@@ -143,12 +139,6 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
   // Timestamp to track when heater bit last went low while heater was on
   uint32_t last_heater_off_time = 0;
 
-  // --- Auto-refresh set-temp logic ---
-  // When we capture & publish the set temp, reset this timer. If no set-temp is captured
-  // for SET_FORCE_INTERVAL_MS milliseconds we auto-press COOL once to force the tub to
-  // display and send the set temperature. We also update the timer when we auto-press.
-  uint32_t last_set_sent_time_ms = 0;
-  static constexpr uint32_t SET_FORCE_INTERVAL_MS = 6u * 60u * 60u * 1000u;  // 6 hours
   static constexpr uint32_t STARTUP_IGNORE_MS = 30000;  // ignore startup display noise for first 30s
   bool startup_ignore_logged_ = false;
   
@@ -162,10 +152,38 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
   bool temperature_control_busy() const {
     return temperature_controller.active() || temperature_output_active_;
   }
+  bool menu_control_busy() const {
+    return menu_controller.active() || menu_output_active_;
+  }
+  bool controls_busy() const {
+    return temperature_control_busy() || menu_control_busy() || manual_output_active_;
+  }
+
+  bool begin_manual_output() {
+    if (controls_busy()) return false;
+    manual_output_active_ = true;
+    return true;
+  }
+
+  void end_manual_output() { manual_output_active_ = false; }
+  bool request_mode(const std::string &target) {
+    if (controls_busy() || !menu_controller.start_mode(target)) {
+      ESP_LOGW(TAG, "Mode request rejected: invalid target or another operation is active");
+      return false;
+    }
+    return true;
+  }
+  bool request_filter(const std::string &target) {
+    if (controls_busy() || !menu_controller.start_filter(target)) {
+      ESP_LOGW(TAG, "Filter request rejected: invalid target or another operation is active");
+      return false;
+    }
+    return true;
+  }
   bool request_temperature(int target) {
-    if (boot_refresh_pending_ || auto_refresh_active_) {
-      temperature_controller.fail("Spa initialization or refresh is in progress");
-      ESP_LOGW(TAG, "Temperature request rejected: spa initialization or refresh in progress");
+    if (menu_control_busy() || manual_output_active_) {
+      temperature_controller.fail("Another spa operation is in progress");
+      ESP_LOGW(TAG, "Temperature request rejected: another operation is active");
       return false;
     }
     return temperature_controller.request(target, esphome::millis());
@@ -287,66 +305,12 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     gpio_isr_handler_add((gpio_num_t)CLK_PIN, &esp32_spa_isr_wrapper, this);
     gpio_set_intr_type((gpio_num_t)CLK_PIN, GPIO_INTR_POSEDGE);
 
-    // Initialize auto-refresh timer to avoid an immediate forced press on boot
-    last_set_sent_time_ms = esphome::millis();
-
     // Ensure COOL button pin is setup as an output (harmless if balboa_custom also configures it)
     gpio_set_direction((gpio_num_t)PIN_WRITE_BTN2, GPIO_MODE_OUTPUT);
     gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
     gpio_set_direction((gpio_num_t)PIN_WRITE_BTN1, GPIO_MODE_OUTPUT);
     gpio_set_level((gpio_num_t)PIN_WRITE_BTN1, 0);
 
-    // If startup mode detection found Sleep, briefly move to Economy to expose measured temp,
-    // then return to Sleep after 6 seconds.
-    this->set_timeout("boot_sleep_mode_refresh_check", STARTUP_IGNORE_MS + 14000, [this]() {
-      if (!mode_control_enabled || last_mode_ != "Sleep") {
-        boot_refresh_pending_ = false;
-        return;
-      }
-
-      ESP_LOGI(TAG, "Boot: mode is Sleep; switching to Economy for 6s to refresh measured temp");
-      this->set_timeout("boot_sleep_to_ec_cool_on", 0, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-      });
-      this->set_timeout("boot_sleep_to_ec_cool_off", 200, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-      });
-      this->set_timeout("boot_sleep_to_ec_light_on", 1700, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-      });
-      this->set_timeout("boot_sleep_to_ec_light_off", 1900, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-      });
-
-      // Hold Economy for 6 seconds, then move back to Sleep.
-      this->set_timeout("boot_ec_to_sleep_cool_on", 7900, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-      });
-      this->set_timeout("boot_ec_to_sleep_cool_off", 8100, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-      });
-      this->set_timeout("boot_ec_to_sleep_light_on", 9600, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-      });
-      this->set_timeout("boot_ec_to_sleep_light_off", 9800, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-      });
-
-      // One more cycle is required to return to Sleep in a 3-mode ring.
-      this->set_timeout("boot_back_to_sleep_cool_on", 11700, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-      });
-      this->set_timeout("boot_back_to_sleep_cool_off", 11900, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-      });
-      this->set_timeout("boot_back_to_sleep_light_on", 13400, []() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-      });
-      this->set_timeout("boot_back_to_sleep_light_off", 13600, [this]() {
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-        boot_refresh_pending_ = false;
-      });
-    });
   }
 
   void loop() override {
@@ -368,6 +332,24 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
       last_frame_valid = false;
       portEXIT_CRITICAL(&spinlock_);
       return;
+    }
+
+    if (!menu_output_active_) {
+      auto press = menu_controller.tick(now);
+      int pin = -1;
+      if (press == MenuController::Press::MODE_TEMP || press == MenuController::Press::FILTER_STEP)
+        pin = PIN_WRITE_BTN1;
+      else if (press == MenuController::Press::FILTER_TEMP) pin = PIN_WRITE_BTN2;
+      else if (press == MenuController::Press::MODE_LIGHT) pin = PIN_WRITE_BTN3;
+      else if (press == MenuController::Press::FILTER_JETS) pin = PIN_WRITE_PUMP;
+      if (pin >= 0) {
+        menu_output_active_ = true;
+        gpio_set_level((gpio_num_t) pin, 1);
+        this->set_timeout("menu_press_release", 100, [this, pin]() {
+          gpio_set_level((gpio_num_t) pin, 0);
+          menu_output_active_ = false;
+        });
+      }
     }
 
     const bool display_idle = !in_set_mode && last_normal_temp_seen_ != 0 &&
@@ -406,94 +388,6 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
     // If no new frame, allow heartbeat publishes of last known value (only if last frame was valid)
     if (!frame_ready) {
       bool heartbeat_due = (now - last_publish_time >= HEARTBEAT_MS);
-
-      // If the set-temp hasn't been captured for a while, run three COOL/LIGHTS combos to
-      // capture the current mode and cycle it back to the original setting.
-      if (!temperature_control_busy() && (now - last_set_sent_time_ms) >= SET_FORCE_INTERVAL_MS) {
-        auto_refresh_active_ = true;
-        ESP_LOGI(TAG, "No set-temp captured for %ums — auto-pressing COOL to refresh set temp", static_cast<unsigned>(now - last_set_sent_time_ms));
-        // A single Temp press only *displays* the set temperature; it never changes it.
-        gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-        // Ensure we release it after a short duration (mirror existing press timing)
-        const bool refresh_mode = mode_control_enabled;
-        this->set_timeout("auto_press_cool", 200, [this, refresh_mode](){
-          gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-          if (!refresh_mode) auto_refresh_active_ = false;
-        });
-        // The remaining COOL presses and every LIGHT press exist only to re-read the
-        // heating mode. On panels without mode selection a LIGHT press merely cycles the
-        // lighting, and the extra COOL presses land inside the set-temp flash window and
-        // shift the setpoint - so skip the whole combo when mode control is disabled.
-        if (mode_control_enabled) {
-          this->set_timeout("auto_press_light_on",  1700, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1); });
-          this->set_timeout("auto_press_light_off", 1900, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0); });
-          this->set_timeout("auto_press_cool_2", 3000, [](){ gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1); });
-          this->set_timeout("auto_press_cool_off_2", 3200, [](){ gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0); });
-          this->set_timeout("auto_press_light_on_2", 4700, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1); });
-          this->set_timeout("auto_press_light_off_2", 4900, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0); });
-          this->set_timeout("auto_press_cool_3", 6000, [](){ gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1); });
-          this->set_timeout("auto_press_cool_off_3", 6200, [](){ gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0); });
-          this->set_timeout("auto_press_light_on_3", 7700, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1); });
-          this->set_timeout("auto_press_light_off_3", 7900, []() { gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0); });
-
-          // If the newly detected mode is Sleep, briefly move to Economy so measured temp is visible,
-          // then restore Sleep after 6 seconds.
-          this->set_timeout("auto_sleep_mode_refresh_check", 9000, [this]() {
-            if (!mode_control_enabled || last_mode_ != "Sleep") {
-              auto_refresh_active_ = false;
-              return;
-            }
-
-            ESP_LOGI(TAG, "Auto-refresh: mode is Sleep; switching to Economy for 6s to refresh measured temp");
-            this->set_timeout("auto_sleep_to_ec_cool_on", 0, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-            });
-            this->set_timeout("auto_sleep_to_ec_cool_off", 200, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-            });
-            this->set_timeout("auto_sleep_to_ec_light_on", 1700, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-            });
-            this->set_timeout("auto_sleep_to_ec_light_off", 1900, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-            });
-
-            // Hold Economy for 6 seconds, then move back to Sleep.
-            this->set_timeout("auto_ec_to_sleep_cool_on", 7900, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-            });
-            this->set_timeout("auto_ec_to_sleep_cool_off", 8100, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-            });
-            this->set_timeout("auto_ec_to_sleep_light_on", 9600, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-            });
-            this->set_timeout("auto_ec_to_sleep_light_off", 9800, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-            });
-
-            // One more cycle is required to return to Sleep in a 3-mode ring.
-            this->set_timeout("auto_back_to_sleep_cool_on", 11700, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 1);
-            });
-            this->set_timeout("auto_back_to_sleep_cool_off", 11900, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN2, 0);
-            });
-            this->set_timeout("auto_back_to_sleep_light_on", 13400, []() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 1);
-            });
-            this->set_timeout("auto_back_to_sleep_light_off", 13600, [this]() {
-              gpio_set_level((gpio_num_t)PIN_WRITE_BTN3, 0);
-              auto_refresh_active_ = false;
-            });
-          });
-        }
-
-        // Update timer to avoid repeated presses
-        last_set_sent_time_ms = now;
-        // Also reset heartbeat timing so we don't immediately publish stale data
-        last_publish_time = now;
-      }
 
       if (!heartbeat_due) return;
 
@@ -656,9 +550,14 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
                           (c2_char == 'E' && c3_char == 'c') ||  // Ec -> Economy
                           (c2_char == 'S' && c3_char == 'L');    // SL -> Sleep
 
-    // Detect filter-cycle strings shown in the filter menu: F followed by a digit.
-    // p2 is decoded as the letter F, while p3 is decoded numerically.
-    bool is_filter_string = (c2_char == 'F' && digit3 >= 0);
+    // Detect F1–F8 and Fc (continuous) in the filter menu.
+    bool is_filter_string = c2_char == 'F' && ((digit3 >= 1 && digit3 <= 8) || c3_char == 'c');
+
+    const std::string mode_feedback = !is_mode_string ? "" :
+        c3_char == 't' ? "Standard" : c2_char == 'E' ? "Economy" : "Sleep";
+    const std::string filter_feedback = !is_filter_string ? "" :
+        c3_char == 'c' ? "Fc" : "F" + std::to_string(digit3);
+    menu_controller.observe(mode_feedback, filter_feedback, now);
 
     // Treat blank (0x00) OR a mode string as a set-mode indicator for set-temp capture purposes
     bool is_set_indicator = is_zero || is_mode_string;
@@ -678,7 +577,7 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
       ESP_LOGD(TAG, "Mode string detected: '%c%c' p2=0x%02X p3=0x%02X", c2_char, c3_char, static_cast<unsigned>(p2), static_cast<unsigned>(p3));
     }
     if (is_filter_string) {
-      ESP_LOGD(TAG, "Filter cycle detected: F%d p2=0x%02X p3=0x%02X", digit3, static_cast<unsigned>(p2), static_cast<unsigned>(p3));
+      ESP_LOGD(TAG, "Filter cycle detected: p2=0x%02X p3=0x%02X", static_cast<unsigned>(p2), static_cast<unsigned>(p3));
     }
 
     // Decode temperature if not a set indicator
@@ -713,7 +612,6 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
               set_temp_sensor_->publish_state(static_cast<float>(last_set_temp));
               ESP_LOGD(TAG, "Publishing set temp: %d [confirmed by mode string]", last_set_temp);
             }
-            last_set_sent_time_ms = now;
             last_publish_time = now;
           }
         }
@@ -723,9 +621,9 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
       candidate_mode_.clear(); stable_mode_ = 0;
     }
 
-    // Publish filter cycle when a stable F + digit string is detected.
+    // Publish the filter cycle after a stable display.
     if (is_filter_string) {
-      std::string filter_str = "F" + std::to_string(digit3);
+      std::string filter_str = c3_char == 'c' ? "Fc" : "F" + std::to_string(digit3);
 
       if (candidate_filter_cycle_ == filter_str) {
         if (stable_filter_cycle_ < 255) stable_filter_cycle_++;
@@ -843,8 +741,6 @@ class HotTubDisplaySensor : public esphome::Component, public esphome::sensor::S
           set_temp_sensor_->publish_state(static_cast<float>(last_set_temp));
           ESP_LOGD(TAG, "Publishing set temp: %d [confirmed by zero]", last_set_temp);
         }
-        // Reset the auto-refresh timer since we successfully captured & published a set temp
-        last_set_sent_time_ms = now;
         last_publish_time = now;
       } else {
         ESP_LOGW(TAG, "Set temp potential too old (%ums), ignoring", static_cast<unsigned>(now - last_candidate_temp_time));

@@ -11,20 +11,7 @@ esphome:
   on_boot:
     priority: -100
     then:
-      - delay: 35s
-      - if:
-          condition:
-            switch.is_on: spa_heating_mode_control
-          then:
-            - script.execute: spa_mode_boot_read
-            - script.wait: spa_mode_boot_read
-      - delay: 25s
-      - if:
-          condition:
-            switch.is_on: spa_filter_cycle_control
-          then:
-            - script.execute: filter_cycle_read
-            - script.wait: filter_cycle_read
+      - delay: 60s
       - lambda: 'id(spa_startup_complete) = true;'
 
 esp32:
@@ -77,16 +64,6 @@ globals:
     restore_value: true
     initial_value: 'false'
 
-  - id: spa_mode_target
-    type: std::string
-    restore_value: false
-    initial_value: '""'
-
-  - id: filter_cycle_target
-    type: std::string
-    restore_value: false
-    initial_value: '""'
-
 external_components:
   - source: esp32-spa
 
@@ -96,6 +73,12 @@ text_sensor:
     id: spa_temperature_adjustment
     update_interval: 1s
     lambda: 'return std::string(id(display_handler).temperature_status());'
+
+  - platform: template
+    name: "Spa Menu Adjustment"
+    id: spa_menu_adjustment
+    update_interval: 1s
+    lambda: 'return std::string(id(display_handler).menu_controller.status());'
 
   - platform: inputs
     parent_id: display_handler
@@ -108,16 +91,10 @@ text_sensor:
     id: spa_mode_state
     name: "Spa Mode"
     on_value:
-      - if:
-          condition:
-            not:
-              script.is_running: spa_mode_worker
-          then:
-            - lambda: |-
-                if (x == "Standard" || x == "Economy" || x == "Sleep") {
-                  id(spa_heating_mode).publish_state(x);
-                  id(spa_mode_target) = x;
-                }
+      - lambda: |-
+          if (x == "Standard" || x == "Economy" || x == "Sleep") {
+            id(spa_heating_mode).publish_state(x);
+          }
 
   - platform: inputs
     parent_id: display_handler
@@ -125,17 +102,11 @@ text_sensor:
     id: spa_filter_cycle_state
     name: "Spa Filter Cycle State"
     on_value:
-      - if:
-          condition:
-            not:
-              script.is_running: filter_cycle_worker
-          then:
-            - lambda: |-
-                if (x == "F1" || x == "F2" || x == "F3" || x == "F4" ||
-                    x == "F5" || x == "F6" || x == "F7" || x == "F8") {
-                  id(spa_filter_cycle).publish_state(x);
-                  id(filter_cycle_target) = x;
-                }
+      - lambda: |-
+          if (x == "F1" || x == "F2" || x == "F3" || x == "F4" ||
+              x == "F5" || x == "F6" || x == "F7" || x == "F8" || x == "Fc") {
+            id(spa_filter_cycle).publish_state(x);
+          }
 
 # ===== HOT TUB DISPLAY INPUTS =====
 sensor:
@@ -249,16 +220,20 @@ select:
           condition:
             and:
               - switch.is_on: spa_heating_mode_control
-              - lambda: 'return !id(display_handler).temperature_control_busy();'
+              - lambda: 'return !id(display_handler).controls_busy();'
           then:
             - lambda: |-
-                id(spa_mode_target) = x;
-                id(spa_heating_mode).publish_state(x);
-            - script.execute: spa_mode_worker
+                if (!id(spa_startup_complete) || !id(display_handler).request_mode(x)) {
+                  ESP_LOGW("spa", "Heating mode request rejected during initialization or another operation");
+                  id(display_handler).menu_controller.reject_mode();
+                  id(spa_menu_adjustment).publish_state(id(display_handler).menu_controller.status());
+                }
           else:
             - lambda: |-
-                if (id(display_handler).temperature_control_busy())
-                  ESP_LOGW("spa", "Heating mode request rejected during temperature adjustment");
+                if (id(display_handler).controls_busy())
+                  ESP_LOGW("spa", "Heating mode request rejected during another spa operation");
+                id(display_handler).menu_controller.reject_mode();
+                id(spa_menu_adjustment).publish_state(id(display_handler).menu_controller.status());
                 const auto mode = id(spa_mode_state).state;
                 if (mode == "Standard" || mode == "Economy" || mode == "Sleep") {
                   id(spa_heating_mode).publish_state(mode);
@@ -277,6 +252,7 @@ select:
       - "F6"
       - "F7"
       - "F8"
+      - "Fc"
     optimistic: false
 
     set_action:
@@ -284,20 +260,24 @@ select:
           condition:
             and:
               - switch.is_on: spa_filter_cycle_control
-              - lambda: 'return !id(display_handler).temperature_control_busy();'
+              - lambda: 'return !id(display_handler).controls_busy();'
           then:
             - lambda: |-
-                id(filter_cycle_target) = x;
-                id(spa_filter_cycle).publish_state(x);
-            - script.execute: filter_cycle_worker
+                if (!id(spa_startup_complete) || !id(display_handler).request_filter(x)) {
+                  ESP_LOGW("spa", "Filter request rejected during initialization or another operation");
+                  id(display_handler).menu_controller.reject_filter();
+                  id(spa_menu_adjustment).publish_state(id(display_handler).menu_controller.status());
+                }
           else:
             - lambda: |-
-                if (id(display_handler).temperature_control_busy())
-                  ESP_LOGW("spa", "Filter cycle request rejected during temperature adjustment");
+                if (id(display_handler).controls_busy())
+                  ESP_LOGW("spa", "Filter cycle request rejected during another spa operation");
+                id(display_handler).menu_controller.reject_filter();
+                id(spa_menu_adjustment).publish_state(id(display_handler).menu_controller.status());
                 const auto filter = id(spa_filter_cycle_state).state;
                 if (filter == "F1" || filter == "F2" || filter == "F3" ||
                     filter == "F4" || filter == "F5" || filter == "F6" ||
-                    filter == "F7" || filter == "F8") {
+                    filter == "F7" || filter == "F8" || filter == "Fc") {
                   id(spa_filter_cycle).publish_state(filter);
                 }
 
@@ -308,18 +288,8 @@ switch:
     icon: "mdi:hot-tub"
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
-
-    # Mirror the switch into the C++ component. The YAML guards below only cover
-    # the scripts; the 6h set-temp auto-refresh in esp32-spa.h injects its own
-    # Temp+Light combo and can only be reached through this flag. These triggers
-    # also fire on boot when restore_mode restores the saved state.
-    on_turn_on:
-      - lambda: |-
-          id(display_handler).mode_control_enabled = true;
     on_turn_off:
-      - lambda: |-
-          id(display_handler).mode_control_enabled = false;
-          ESP_LOGI("spa", "Heating mode control disabled - Temp+Light combos suppressed");
+      - lambda: 'id(display_handler).menu_controller.cancel_mode();'
 
   - platform: template
     name: "Spa Filter Cycle Control"
@@ -327,169 +297,10 @@ switch:
     icon: "mdi:filter"
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
+    on_turn_off:
+      - lambda: 'id(display_handler).menu_controller.cancel_filter();'
 
 script:
-  # Read the current heating mode without toggling the physical light.
-  - id: spa_mode_boot_read
-    mode: single
-    then:
-      - repeat:
-          count: 3
-          then:
-            - if:
-                condition:
-                  switch.is_on: spa_heating_mode_control
-                then:
-                  - script.execute: spa_mode_step
-                  - script.wait: spa_mode_step
-
-  # Move the spa towards the latest requested heating mode.
-  - id: spa_mode_worker
-    mode: single
-    then:
-      - repeat:
-          count: 8
-          then:
-            - if:
-                condition:
-                  lambda: |-
-                    return id(spa_heating_mode_control).state &&
-                           id(spa_mode_state).state != id(spa_mode_target);
-                then:
-                  - script.execute: spa_mode_step
-                  - script.wait: spa_mode_step
-
-      # If the target was not reached after all retries,
-      # restore the dropdown to the actual spa state.
-      - if:
-          condition:
-            lambda: |-
-              return id(spa_mode_state).state != id(spa_mode_target);
-          then:
-            - lambda: |-
-                const auto mode = id(spa_mode_state).state;
-                if (mode == "Standard" ||
-                    mode == "Economy" ||
-                    mode == "Sleep") {
-                  id(spa_heating_mode).publish_state(mode);
-                  id(spa_mode_target) = mode;
-                }
-
-  # One physical Warm + Light mode-change sequence.
-  - id: spa_mode_step
-    mode: single
-    then:
-      - if:
-          condition:
-            switch.is_on: spa_heating_mode_control
-          then:
-            - output.turn_on: spa_warm_out
-            - delay: 100ms
-            - output.turn_off: spa_warm_out
-            - delay: 500ms
-            - output.turn_on: spa_lights_out
-            - delay: 100ms
-            - output.turn_off: spa_lights_out
-            - delay: 1000ms
-
-  # Read the current filter cycle without changing it.
-  - id: filter_cycle_read
-    mode: single
-    then:
-      - if:
-          condition:
-            switch.is_on: spa_filter_cycle_control
-          then:
-            # COOL
-            - output.turn_on: spa_cool_out
-            - delay: 100ms
-            - output.turn_off: spa_cool_out
-            - delay: 500ms
-            - if:
-                condition:
-                  switch.is_on: spa_filter_cycle_control
-                then:
-                  # JETS: enter filter-cycle menu.
-                  - output.turn_on: spa_pumps_out
-                  - delay: 100ms
-                  - output.turn_off: spa_pumps_out
-                  - delay: 1500ms
-
-                  # JETS: leave filter-cycle menu without changing the value.
-                  - output.turn_on: spa_pumps_out
-                  - delay: 100ms
-                  - output.turn_off: spa_pumps_out
-                  - delay: 500ms
-
-  # Enter the filter menu, move to the requested F1-F8 setting,
-  # then leave the menu with JETS.
-  - id: filter_cycle_worker
-    mode: single
-    then:
-      - if:
-          condition:
-            switch.is_on: spa_filter_cycle_control
-          then:
-            # COOL
-            - output.turn_on: spa_cool_out
-            - delay: 100ms
-            - output.turn_off: spa_cool_out
-            - delay: 500ms
-            - if:
-                condition:
-                  switch.is_on: spa_filter_cycle_control
-                then:
-                  # JETS: enter filter-cycle menu.
-                  - output.turn_on: spa_pumps_out
-                  - delay: 100ms
-                  - output.turn_off: spa_pumps_out
-                  - delay: 1500ms
-
-                  # Step through F1-F8 until the requested value is displayed.
-                  - repeat:
-                      count: 8
-                      then:
-                        - if:
-                            condition:
-                              lambda: |-
-                                return id(spa_filter_cycle_control).state &&
-                                       id(spa_filter_cycle_state).state != id(filter_cycle_target);
-                            then:
-                              - script.execute: filter_cycle_step
-                              - script.wait: filter_cycle_step
-
-                  # Always leave the menu, even if control was disabled mid-operation.
-                  - output.turn_on: spa_pumps_out
-                  - delay: 100ms
-                  - output.turn_off: spa_pumps_out
-                  - delay: 500ms
-
-      # If the requested value was not reached, restore the selector
-      # to the value actually observed on the spa display.
-      - if:
-          condition:
-            lambda: |-
-              return id(spa_filter_cycle_state).state != id(filter_cycle_target);
-          then:
-            - lambda: |-
-                const auto filter = id(spa_filter_cycle_state).state;
-                if (filter == "F1" || filter == "F2" ||
-                    filter == "F3" || filter == "F4" ||
-                    filter == "F5" || filter == "F6" ||
-                    filter == "F7" || filter == "F8") {
-                  id(spa_filter_cycle).publish_state(filter);
-                  id(filter_cycle_target) = filter;
-                }
-
-  # One physical WARM press while inside the filter-cycle menu.
-  - id: filter_cycle_step
-    mode: single
-    then:
-      - output.turn_on: spa_warm_out
-      - delay: 100ms
-      - output.turn_off: spa_warm_out
-      - delay: 750ms
-
   - id: set_spa_target_temp
     mode: restart
     parameters:
@@ -501,9 +312,7 @@ script:
             ESP_LOGW("spa", "Temperature request rejected: spa initialization in progress");
             return;
           }
-          if (id(spa_mode_boot_read).is_running() || id(spa_mode_worker).is_running() ||
-              id(spa_mode_step).is_running() || id(filter_cycle_read).is_running() ||
-              id(filter_cycle_worker).is_running() || id(filter_cycle_step).is_running()) {
+          if (id(display_handler).menu_control_busy()) {
             id(display_handler).temperature_controller.fail("Another spa operation is in progress");
             ESP_LOGW("spa", "Temperature request rejected: another spa operation is in progress");
             return;
@@ -545,14 +354,15 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return !id(display_handler).temperature_control_busy();'
+            lambda: 'return id(display_handler).begin_manual_output();'
           then:
             - logger.log: "Button pressed: WARM"
             - output.turn_on: spa_warm_out
             - delay: 100ms
             - output.turn_off: spa_warm_out
+            - lambda: 'id(display_handler).end_manual_output();'
           else:
-            - logger.log: "WARM rejected during temperature adjustment"
+            - logger.log: "WARM rejected during another spa operation"
 
   - platform: template
     id: btn_cool
@@ -561,14 +371,15 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return !id(display_handler).temperature_control_busy();'
+            lambda: 'return id(display_handler).begin_manual_output();'
           then:
             - logger.log: "Button pressed: COOL"
             - output.turn_on: spa_cool_out
             - delay: 100ms
             - output.turn_off: spa_cool_out
+            - lambda: 'id(display_handler).end_manual_output();'
           else:
-            - logger.log: "COOL rejected during temperature adjustment"
+            - logger.log: "COOL rejected during another spa operation"
 
   - platform: template
     name: "Spa Lights"
@@ -576,14 +387,15 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return !id(display_handler).temperature_control_busy();'
+            lambda: 'return id(display_handler).begin_manual_output();'
           then:
             - logger.log: "Button pressed: LIGHTS"
             - output.turn_on: spa_lights_out
             - delay: 100ms
             - output.turn_off: spa_lights_out
+            - lambda: 'id(display_handler).end_manual_output();'
           else:
-            - logger.log: "LIGHTS rejected during temperature adjustment"
+            - logger.log: "LIGHTS rejected during another spa operation"
 
   - platform: template
     name: "Spa Pumps"
@@ -591,14 +403,15 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return !id(display_handler).temperature_control_busy();'
+            lambda: 'return id(display_handler).begin_manual_output();'
           then:
             - logger.log: "Button pressed: PUMPS"
             - output.turn_on: spa_pumps_out
             - delay: 100ms
             - output.turn_off: spa_pumps_out
+            - lambda: 'id(display_handler).end_manual_output();'
           else:
-            - logger.log: "PUMPS rejected during temperature adjustment"
+            - logger.log: "PUMPS rejected during another spa operation"
 
   - platform: template
     name: "Set Spa High"

@@ -147,24 +147,38 @@ If the card doesn't appear immediately, try a hard-refresh (Ctrl/Cmd+Shift+R) or
 
 This integration exposes a `text_sensor` for the current heating mode (`sensor.<device_name>_spa_mode`). The possible states are **Standard**, **Economy**, and **Sleep**. Standard mode turns the heater and circulation pump on whenever the measured temperature drops below the set temperature. Economy only heats when the circulation pumps are programmed to run. Sleep mode also only heats when the circulation pumps are programmed to run, but also only heats to ~10C/20F below the set temperature. 
 
-The mode is detected by reading the 7-segment display characters `St`, `Ec`, or `SL` that the Balboa controller briefly shows during mode selection. The device automatically reads the current mode on boot (and every 6 hours) by pressing the Cool button followed by the Light button.
+The mode is detected by reading the 7-segment display characters `St`, `Ec`,
+or `SL`. The module does not press buttons at startup or periodically to refresh
+values. Temperature, mode, and filter readings are last observed values and may
+be unknown or stale. In Economy or Sleep, the last measured temperature can
+be significantly different from the current water temperature.
 
-Some Balboa topsides do not implement heating-mode selection at all. On those panels the injected Light press is not consumed as a mode command: it simply cycles the lighting colours, and the Cool press that follows lands inside the set-temp flash window and shifts the setpoint. If your panel does not respond to a manual Temp+Light press, turn `Spa Heating Mode Control` off.
+Mode and filter selectors send the requested setting to the module, which
+performs the button presses locally. Each entry or step is attempted once and
+requires fresh display feedback. If it fails, the module stops without retrying
+or undoing the press; `Spa Menu Adjustment` reports that lights or jets may
+have changed. The user can try again. A successful filter selection sends one
+Pumps press to exit the menu.
+
+Some Balboa topsides do not implement heating-mode selection. On those panels
+the Light press may change the lights instead. If your panel does not respond
+to a manual Temp+Light press, turn `Spa Heating Mode Control` off.
 
 ## Home Assistant Entities
 
 The device exposes the following entities in Home Assistant:
 
-- `sensor.<device_name>_spa_measured_temp` — current water temperature
+- `sensor.<device_name>_spa_measured_temp` — last observed water temperature; may be stale
 - `sensor.<device_name>_spa_set_temp` — current set temperature
 - `sensor.<device_name>_spa_temperature_adjustment` — target adjustment status or error
+- `sensor.<device_name>_spa_menu_adjustment` — mode/filter progress or failure
 - `binary_sensor.<device_name>_spa_heater_status` — heater on/off
 - `binary_sensor.<device_name>_spa_pump_status` — pump/jets on/off
 - `binary_sensor.<device_name>_spa_light_status` — light on/off
 - `text_sensor.<device_name>_spa_error_code` — current error code with friendly translation
 - `text_sensor.<device_name>_spa_mode` — current heating mode (`Standard`, `Economy`, `Sleep`)
 - `sensor.<device_name>_spa_filter_mode` — current filter mode
-- `select.<device_name>_spa_filter_cycle` — filter cycle selector
+- `select.<device_name>_spa_filter_cycle` — filter cycle selector (F1–F8 or Fc for continuous)
 - `select.<device_name>_spa_display_unit` — temperature unit selector (`°C` / `°F`)
 - `select.<device_name>_spa_heating_mode` — heating mode selector (`Standard`, `Economy`, `Sleep`)
 - `switch.<device_name>_spa_heating_mode_control` — enable or disable heating-mode button control
