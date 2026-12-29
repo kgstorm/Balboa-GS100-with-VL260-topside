@@ -564,7 +564,92 @@ async function testUnknownSetTemperature() {
   }
 }
 
+async function testUnavailableSetTemperature() {
+  const originalSetTimeout = global.setTimeout;
+  const originalClearTimeout = global.clearTimeout;
+  const timers = new Set();
+  global.setTimeout = (callback, delay) => {
+    const timer = { callback, delay };
+    timers.add(timer);
+    return timer;
+  };
+  global.clearTimeout = timer => timers.delete(timer);
+  const fire = delay => {
+    for (const timer of [...timers]) {
+      if (timer.delay === delay) {
+        timers.delete(timer);
+        timer.callback();
+      }
+    }
+  };
+  try {
+    for (const firstTap of ['_onTempUp', '_onTempDown']) {
+      const instance = new (elements.get('spa-control-card'))();
+      instance.config = { ...card.config, temp_up_entity: 'button.temp' };
+      instance._container = true;
+      const up = {};
+      const down = {};
+      const high = {};
+      const message = { textContent: '' };
+      instance.querySelector = selector => ({
+        '#temp_up_btn': up, '#temp_down_btn': down, '#set_high_btn': high,
+        '#big .set': { textContent: '' }, '#big .set-row': { style: {} }, '#big #config_msg': message,
+      })[selector] || null;
+      instance.querySelectorAll = () => [];
+      const sent = [];
+      const set = { state: 'unavailable', attributes: { unit_of_measurement: '°F' } };
+      const button = { state: 'unavailable' };
+      const target = { state: 'unavailable', attributes: { min: 15, max: 105 } };
+      instance._hass = {
+        states: { 'sensor.set': set, 'button.temp': button, 'number.target': target, 'select.unit': { state: '°F' } },
+        callService: async (domain, service, data) => sent.push({ domain, service, ...data }),
+      };
+      instance._update();
+      assert.equal(up.disabled, false);
+      assert.equal(down.disabled, false);
+      assert.equal(high.disabled, true);
+      await instance[firstTap]();
+      assert.equal(sent.length, 0);
+      assert.match(message.textContent, /Set temperature unavailable/);
+
+      button.state = 'unknown';
+      await instance[firstTap]();
+      await instance._onTempUp();
+      await instance._onTempDown();
+      assert.deepEqual(sent, [{ domain: 'button', service: 'press', entity_id: 'button.temp' }]);
+
+      if (firstTap === '_onTempDown') {
+        fire(3000);
+        assert.match(message.textContent, /No response from spa/);
+        await instance._onTempDown();
+        assert.equal(sent.length, 2);
+        assert.deepEqual(sent[1], sent[0]);
+      }
+      const readCount = sent.length;
+      set.state = '98';
+      instance._update();
+      assert.equal(message.textContent, 'Target-temperature firmware unavailable');
+      assert.equal(up.disabled, true);
+      await instance._onTempUp();
+      assert.equal(sent.length, readCount);
+      fire(1500);
+      target.state = 'unknown';
+      instance._update();
+      assert.equal(up.disabled, false);
+      await instance._onTempUp();
+      fire(1000);
+      await instance._targetQueue;
+      assert.deepEqual(sent[readCount], { domain: 'number', service: 'set_value', entity_id: 'number.target', value: 99 });
+      instance.disconnectedCallback();
+    }
+  } finally {
+    global.setTimeout = originalSetTimeout;
+    global.clearTimeout = originalClearTimeout;
+  }
+}
+
 (async () => {
+  await testUnavailableSetTemperature();
   await testUnknownSetTemperature();
   await testTemperatureLimits();
   await testTemperatureBatching();

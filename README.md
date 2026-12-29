@@ -127,10 +127,12 @@ topside feedback matches it. High/low card settings use the unit shown by the
 Home Assistant set-temperature sensor; the arrows step in the selected spa
 display unit. Rapid arrow taps are combined into one target request after one
 second without another tap. High/low presets are sent immediately.
-If the set temperature is not yet known, the first arrow tap only presses Warm
-to read it, and further taps are ignored until it appears. If nothing arrives
-within 3 seconds, the card warns you to check Wi-Fi; tap again to retry. A late
-reply is still accepted. High/low presets work straight away.
+If the set temperature is not yet known, even if its sensor is unavailable, the
+first arrow tap only presses Warm to read it. Further taps are ignored while
+waiting and while the first readings settle. The sensor entity and Warm button
+must exist, and the button must be available. If nothing arrives within 3
+seconds, the card warns you to check Wi-Fi; tap again to retry. A late reply is
+still accepted. High/low presets work straight away.
 The card accepts targets from 80–104°F or 26–40°C according to `Spa Display
 Unit`, even if Home Assistant displays the set temperature in another unit.
 The physical spa may enforce a narrower range.
