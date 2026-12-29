@@ -1,5 +1,5 @@
 substitutions:
-  version: "3.5"
+  version: "3.6"
 
 esphome:
   name: esp32-spa
