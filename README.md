@@ -9,6 +9,8 @@
 
 This project adds an Wifi module to a Balboa Hot Tub. This project has been tested with a few Balboa control boards and seems to work with any VL200 series or VL400 series topside controllers. I imagine any 3 or 4-button Balboa topside controllers with RJ45 connectors would have a very similar setup. If your topside controller has a single 'Temp' button instead of Cool and Warm buttons, refer to this slightly modified repo: https://github.com/kgstorm/Balboa-GS5xx
 
+A field report for the **Balboa RS101 (VS series)** – pinout, status bits, panel behaviour, an ESP32 board pitfall and a night-tariff heating schedule – is in [docs/rs101-vs-series.md](docs/rs101-vs-series.md). No logic analyzer? [docs/esp32-scope-diagnostics.md](docs/esp32-scope-diagnostics.md) shows how to use the ESP32 itself as a simple oscilloscope to check the bus.
+
 ---
 
 ## Purchase Option
